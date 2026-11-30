@@ -28,6 +28,7 @@ const saveWakeups = () => fs.writeFileSync(WAKE_FILE, JSON.stringify(wakeups, nu
 // מה שהשרת צריך מבחוץ: למי להתקשר, כתובת ציבורית, והודעה לבעלים בווטסאפ
 export const wakeHooks = { ownerPhone: () => "", origin: () => "", notify: async () => {} };
 
+const log = (t) => console.log(`⏰ שיחת השכמה: ${t}`);
 const fmt = (ts) => new Date(ts).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 
 async function twilio(p, { method = "GET", form } = {}) {
@@ -69,8 +70,9 @@ let active = null; // { token, attempts, callSid, stopped, note }
 
 export function ackWake(token, digits) {
   if (!active || !token || token !== active.token) return false;
-  if (String(digits || "").trim() !== "1") return false;
+  if (String(digits || "").trim() !== "1") return (log(`נלחץ ${digits || "כלום"} (לא 1), ממשיכה`), false);
   active.stopped = "ack";
+  log("הבעלים לחץ 1 – עוצרת");
   return true;
 }
 export function stopActiveWake() {
@@ -94,6 +96,7 @@ export async function startWakeSession(note = "") {
     try {
       while (!s.stopped && s.attempts < MAX_ATTEMPTS) {
         s.attempts++;
+        log(`מחייגת (ניסיון ${s.attempts} מתוך ${MAX_ATTEMPTS})`);
         const form = { To: to, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}` };
         let call;
         try {
@@ -106,21 +109,31 @@ export async function startWakeSession(note = "") {
           call = await twilio("Calls.json", { method: "POST", form });
         }
         s.callSid = call.sid;
+        log("Twilio קיבל את השיחה, מצלצל…");
+        let last = "";
         // מחכים שהשיחה תסתיים
         for (let i = 0; i < 60 && !s.stopped; i++) {
           await sleep(5000);
           const c = await twilio(`Calls/${call.sid}.json`).catch(() => null);
+          if (c && c.status !== last) {
+            last = c.status;
+            log({ queued: "בתור", ringing: "מצלצל", "in-progress": "ענה, השיחה פעילה", completed: "השיחה הסתיימה", busy: "תפוס", failed: "נכשלה", "no-answer": "לא ענה", canceled: "בוטלה" }[c.status] || c.status);
+          }
           if (c && ["completed", "busy", "failed", "no-answer", "canceled"].includes(c.status)) {
             if (c.status === "failed") throw new Error("Twilio לא הצליח לחייג. בדוק שהמספר מאומת ושישראל מסומנת ב-Geographic Permissions");
             break;
           }
         }
         s.callSid = null;
-        if (!s.stopped) await sleep(RETRY_GAP_MS);
+        if (!s.stopped) {
+          log(`לא נלחץ 1, מחייגת שוב בעוד ${RETRY_GAP_MS / 1000} שניות`);
+          await sleep(RETRY_GAP_MS);
+        }
       }
       if (s.stopped === "ack") await wakeHooks.notify(`☀️ בוקר טוב! ענית ולחצת 1 (אחרי ${s.attempts} ${s.attempts === 1 ? "שיחה" : "שיחות"}). הפסקתי לחייג.`);
       else if (!s.stopped) await wakeHooks.notify(`⏰ חייגתי ${s.attempts} פעמים ולא לחצת 1. הפסקתי לחייג.`);
     } catch (e) {
+      log(`נכשלה: ${e.message}`);
       await wakeHooks.notify(`⚠️ שיחת ההשכמה נכשלה: ${e.message}`).catch(() => {});
     } finally {
       if (active === s) active = null;
@@ -137,6 +150,7 @@ export function addWakeup(atIso, daily = false, note = "") {
   const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: String(note || "").slice(0, 120) };
   wakeups.push(w);
   saveWakeups();
+  log(`נקבעה ל-${fmt(w.at)}${w.daily ? " (כל יום)" : ""}`);
   return w;
 }
 export function cancelWakeup(id) {
