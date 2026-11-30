@@ -93,7 +93,7 @@ export async function startWakeSession(note = "") {
     try {
       while (!s.stopped && s.attempts < MAX_ATTEMPTS) {
         s.attempts++;
-        const call = await twilio("Calls.json", { method: "POST", form: { To: to, From: twilioCfg.from, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}`, Timeout: "40" } });
+        const call = await twilio("Calls.json", { method: "POST", form: { To: to, From: twilioCfg.from, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}` } });
         s.callSid = call.sid;
         // מחכים שהשיחה תסתיים
         for (let i = 0; i < 60 && !s.stopped; i++) {
