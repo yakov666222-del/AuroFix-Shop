@@ -19,7 +19,8 @@ const load = (f, d) => {
 };
 export const twilioCfg = load(CFG_FILE, {}); // { sid, token, from, to? } (to: המספר כפי שאומת אצל Twilio, אם שונה)
 export const saveTwilioCfg = () => fs.writeFileSync(CFG_FILE, JSON.stringify(twilioCfg), { mode: 0o600 });
-export const twilioReady = () => Boolean(twilioCfg.sid && twilioCfg.token && twilioCfg.from);
+// בחשבון ניסיון Twilio בוחר בעצמו את מספר הניסיון שמשויך למספר שלך, אז "from" לא חובה
+export const twilioReady = () => Boolean(twilioCfg.sid && twilioCfg.token);
 
 export const wakeups = load(WAKE_FILE, []); // [{ id, at, daily, note }]
 const saveWakeups = () => fs.writeFileSync(WAKE_FILE, JSON.stringify(wakeups, null, 1));
@@ -93,7 +94,17 @@ export async function startWakeSession(note = "") {
     try {
       while (!s.stopped && s.attempts < MAX_ATTEMPTS) {
         s.attempts++;
-        const call = await twilio("Calls.json", { method: "POST", form: { To: to, From: twilioCfg.from, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}` } });
+        const form = { To: to, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}` };
+        let call;
+        try {
+          call = await twilio("Calls.json", { method: "POST", form: twilioCfg.from ? { ...form, From: twilioCfg.from } : form });
+        } catch (e) {
+          // מספר הניסיון שמור לא משויך למספר שלך: נותנים ל-Twilio לבחור, ומפסיקים לשלוח אותו
+          if (!twilioCfg.from || !/from|assigned/i.test(e.message)) throw e;
+          delete twilioCfg.from;
+          saveTwilioCfg();
+          call = await twilio("Calls.json", { method: "POST", form });
+        }
         s.callSid = call.sid;
         // מחכים שהשיחה תסתיים
         for (let i = 0; i < 60 && !s.stopped; i++) {

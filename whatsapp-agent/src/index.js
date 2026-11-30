@@ -1336,7 +1336,7 @@ ${hasVideo ? `<p>היועצת יכולה ליצור סרטוני AI אמיתיי
       const ok = twilioReady();
       const wl = listWakeups();
       body += `<div class="card"><h2>⏰ שיחת השכמה ${ok ? "✅ מחובר" : "(לא מחובר)"}</h2>
-${ok ? `<p>היועצת מחייגת אליך בשעה שתבקש, שוב ושוב עד שתענה ותלחץ 1. מחייגת מ-${twilioCfg.from}.</p>${wl.length ? `<p>מתוזמן:<br>${wl.map((x) => x.replace(/</g, "&lt;")).join("<br>")}</p>` : ""}
+${ok ? `<p>היועצת מחייגת אליך בשעה שתבקש, שוב ושוב עד שתענה ותלחץ 1. ${twilioCfg.from ? `מחייגת מ-${twilioCfg.from}.` : ""}</p>${wl.length ? `<p>מתוזמן:<br>${wl.map((x) => x.replace(/</g, "&lt;")).join("<br>")}</p>` : ""}
 <form method="post" action="/wake/test${self}"><button>📞 שיחת בדיקה עכשיו</button></form>` : `<p>שיחת טלפון אמיתית שמעירה אותך. בחינם בחשבון ניסיון של Twilio (15 דולר בלי כרטיס אשראי, שיחה שלא נענתה לא עולה כלום).</p>
 <ol><li>הירשם ב-<a href="https://www.twilio.com/try-twilio" target="_blank">twilio.com/try-twilio</a> עם המספר שלך</li><li>ב-Console לחץ <b>Get a phone number</b></li><li>העתק לכאן את <b>Account SID</b>, את <b>Auth Token</b> (לחץ Show) ואת המספר שקיבלת</li></ol>`}
 <form method="post" action="/twilio${self}"><input name="sid" placeholder="Account SID (AC...)" autocomplete="off"><input name="token" placeholder="Auth Token" autocomplete="off"><input name="from" placeholder="המספר מ-Twilio (+1...)" autocomplete="off"><button>שמור</button></form></div>`;
