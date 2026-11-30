@@ -222,7 +222,12 @@ export function addWakeup(atIso, daily = false, note = "") {
   const at = Date.parse(atIso);
   if (Number.isNaN(at)) throw new Error("פורמט זמן לא תקין");
   if (at < Date.now() - 60_000) throw new Error("השעה הזו כבר עברה");
-  const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: String(note || "").slice(0, 120) };
+  // אותה שעה כבר קבועה? לא יוצרים כפילות (אחרת הוא יקבל שתי שיחות באותו בוקר)
+  const dup = wakeups.find((x) => Math.abs(x.at - at) < 60_000 && x.daily === Boolean(daily));
+  if (dup) return dup;
+  // "בוקר טוב יעקב" כבר נאמר בתחילת השיחה, אז לא חוזרים עליו בהערה
+  note = String(note || "").replace(/בוקר טוב(,)? ?יעקב[,.]?|זו שיחת ההשכמה שלך\.?/g, "").trim();
+  const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: note.slice(0, 120) };
   wakeups.push(w);
   saveWakeups();
   log(`נקבעה ל-${fmt(w.at)}${w.daily ? " (כל יום)" : ""}`);
