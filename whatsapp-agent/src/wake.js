@@ -17,7 +17,7 @@ const load = (f, d) => {
     return d;
   }
 };
-export const twilioCfg = load(CFG_FILE, {}); // { sid, token, from }
+export const twilioCfg = load(CFG_FILE, {}); // { sid, token, from, to? } (to: המספר כפי שאומת אצל Twilio, אם שונה)
 export const saveTwilioCfg = () => fs.writeFileSync(CFG_FILE, JSON.stringify(twilioCfg), { mode: 0o600 });
 export const twilioReady = () => Boolean(twilioCfg.sid && twilioCfg.token && twilioCfg.from);
 
@@ -51,6 +51,11 @@ async function twilio(p, { method = "GET", form } = {}) {
 }
 
 const xml = (s) => String(s).replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
+// חשבון ניסיון לא מקבל Twiml ישירות, רק כתובת. השרת מחזיר את ההוראות ב-/wake/twiml
+export function wakeTwiml(token) {
+  const note = active && active.token === token ? active.note : "";
+  return twiml(token, note);
+}
 function twiml(token, note) {
   const ack = `${wakeHooks.origin()}/wake/ack?w=${token}`;
   const say = `בוקר טוב יעקב. הגיע הזמן לקום.${note ? ` ${note}.` : ""} כדי לעצור את השיחות, לחץ אחת.`;
@@ -79,7 +84,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function startWakeSession(note = "") {
   if (!twilioReady()) throw new Error("Twilio עוד לא מחובר. צריך להדביק את הפרטים בעמוד ההגדרות של היועצת");
-  const to = "+" + String(wakeHooks.ownerPhone() || "").replace(/\D/g, "");
+  const to = twilioCfg.to || "+" + String(wakeHooks.ownerPhone() || "").replace(/\D/g, "");
   if (to.length < 9) throw new Error("לא ידוע המספר של הבעלים");
   if (!wakeHooks.origin()) throw new Error("השרת עוד לא יודע את הכתובת הציבורית שלו. פתח פעם אחת את עמוד ההגדרות");
   if (active) return "כבר יש שיחת השכמה פעילה";
@@ -88,7 +93,7 @@ export async function startWakeSession(note = "") {
     try {
       while (!s.stopped && s.attempts < MAX_ATTEMPTS) {
         s.attempts++;
-        const call = await twilio("Calls.json", { method: "POST", form: { To: to, From: twilioCfg.from, Twiml: twiml(s.token, note), Timeout: "40" } });
+        const call = await twilio("Calls.json", { method: "POST", form: { To: to, From: twilioCfg.from, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}`, Timeout: "40" } });
         s.callSid = call.sid;
         // מחכים שהשיחה תסתיים
         for (let i = 0; i < 60 && !s.stopped; i++) {

@@ -30,7 +30,7 @@ import { transcribeAudio } from "./gemini.js";
 import * as push from "./push.js";
 import { openItems } from "./checklist.js";
 import { handleShortcut } from "./shortcut.js";
-import { ackWake, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
+import { ackWake, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
 
 const logger = pino({ level: process.env.LOG_LEVEL || "warn" });
 const TAKEOVER_MIN = Number(process.env.TAKEOVER_MINUTES || 60);
@@ -960,6 +960,10 @@ http
       return res.end(SW_JS);
     }
     // שיחת השכמה: Twilio מדווח שהבעלים לחץ ספרה. מוגן בקוד חד-פעמי של הסבב
+    if (url.pathname === "/wake/twiml") {
+      res.writeHead(200, { "Content-Type": "text/xml" });
+      return res.end(wakeTwiml(url.searchParams.get("w")));
+    }
     if (url.pathname === "/wake/ack" && req.method === "POST") {
       const f = await readBody(req);
       const ok = ackWake(url.searchParams.get("w"), f.get("Digits"));
