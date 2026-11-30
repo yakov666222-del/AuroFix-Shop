@@ -30,6 +30,7 @@ import { transcribeAudio } from "./gemini.js";
 import * as push from "./push.js";
 import { openItems } from "./checklist.js";
 import { handleShortcut } from "./shortcut.js";
+import { ackWake, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
 
 const logger = pino({ level: process.env.LOG_LEVEL || "warn" });
 const TAKEOVER_MIN = Number(process.env.TAKEOVER_MINUTES || 60);
@@ -479,6 +480,9 @@ async function handleVoiceMenu(m) {
 // הכתובת הציבורית של היועצת (נלמדת מהבקשה האחרונה לשרת, או מהגדרה), בשביל קישורים שנשלחים לבעלים
 let publicOrigin = process.env.PUBLIC_URL || settings.publicOrigin || "";
 hooks.link = (p) => `${publicOrigin}${p}?key=${encodeURIComponent(process.env.QR_PAGE_KEY || "")}`;
+wakeHooks.ownerPhone = () => cloud.cfg.ownerPhone || "";
+wakeHooks.origin = () => publicOrigin;
+wakeHooks.notify = (t) => notifyOwner(t);
 hooks.voicesLink = () => `${publicOrigin}/voices?key=${encodeURIComponent(process.env.QR_PAGE_KEY || "")}`;
 hooks.sendMedia = async (m) => {
   waSent++;
@@ -737,6 +741,7 @@ setInterval(async () => {
   maybeNag();
   maybeKeepWindow();
   maybeShortageAlert();
+  checkWakeups();
 }, 20_000);
 
 // התראת חוסרים במלאי: פעם ביום (א'-ו' ב-12:00), רק על מה שעוד לא הוזמן.
@@ -954,6 +959,13 @@ http
       res.writeHead(200, { "Content-Type": "text/javascript", "Service-Worker-Allowed": "/" });
       return res.end(SW_JS);
     }
+    // שיחת השכמה: Twilio מדווח שהבעלים לחץ ספרה. מוגן בקוד חד-פעמי של הסבב
+    if (url.pathname === "/wake/ack" && req.method === "POST") {
+      const f = await readBody(req);
+      const ok = ackWake(url.searchParams.get("w"), f.get("Digits"));
+      res.writeHead(200, { "Content-Type": "text/xml" });
+      return res.end(`<Response><Say voice="Google.he-IL-Standard-A" language="he-IL">${ok ? "מעולה. בוקר טוב ויום מוצלח." : "לא הבנתי. כדי לעצור, לחץ אחת."}</Say>${ok ? "<Hangup/>" : ""}</Response>`);
+    }
     if (url.pathname === "/health") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end(connected ? "ok connected" : "ok");
@@ -1164,6 +1176,27 @@ ${media}`}
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
       return res.end(JSON.stringify(out));
     }
+    if (req.method === "POST" && url.pathname === "/twilio") {
+      const f = await readBody(req);
+      const sid = (f.get("sid") || "").trim(), token = (f.get("token") || "").trim();
+      let from = (f.get("from") || "").replace(/[^\d+]/g, "");
+      if (sid && !/^AC[0-9a-f]{32}$/i.test(sid)) return back("ה-Account SID צריך להתחיל ב-AC ולהכיל 34 תווים");
+      if (token && !/^[0-9a-f]{32}$/i.test(token)) return back("ה-Auth Token צריך להכיל 32 תווים (לחץ על Show ליד Auth Token והעתק)");
+      if (from && !from.startsWith("+")) from = "+" + from;
+      if (sid) twilioCfg.sid = sid;
+      if (token) twilioCfg.token = token;
+      if (from) twilioCfg.from = from;
+      saveTwilioCfg();
+      return back();
+    }
+    if (req.method === "POST" && url.pathname === "/wake/test") {
+      try {
+        await startWakeSession("זו שיחת בדיקה");
+        return back("📞 מחייגת אליך עכשיו לבדיקה. לחץ 1 כדי לעצור");
+      } catch (e) {
+        return back(e.message);
+      }
+    }
     if (req.method === "POST" && url.pathname === "/videobudget") {
       setVideoBudget((await readBody(req)).get("budget"));
       return back();
@@ -1292,6 +1325,17 @@ ${hasVideo ? `<p>היועצת יכולה ליצור סרטוני AI אמיתיי
 <ol><li>פתח את <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a></li><li>לחץ <b>Create API key</b>, ובחלון שנפתח בחר <b>Create project</b> (פרויקט חדש, למשל בשם YakovPhone Video)</li><li>ליד המפתח החדש לחץ <b>Set up billing</b> (או Upgrade), והכנס כרטיס אשראי</li><li>העתק את המפתח החדש והדבק כאן:</li></ol>`}
 <form method="post" action="/apikey${self}"><input type="hidden" name="kind" value="video"><input name="apikey" placeholder="מפתח גוגל מהפרויקט החדש" autocomplete="off" required><button>שמור</button></form>
 <form method="post" action="/videobudget${self}" style="margin-top:8px">תקציב חודשי מקסימלי (דולר): <input name="budget" type="number" min="1" max="200" value="${vb.budget}" style="width:80px"><button>עדכן</button></form></div>`;
+    }
+
+    // שיחת השכמה (Twilio)
+    {
+      const ok = twilioReady();
+      const wl = listWakeups();
+      body += `<div class="card"><h2>⏰ שיחת השכמה ${ok ? "✅ מחובר" : "(לא מחובר)"}</h2>
+${ok ? `<p>היועצת מחייגת אליך בשעה שתבקש, שוב ושוב עד שתענה ותלחץ 1. מחייגת מ-${twilioCfg.from}.</p>${wl.length ? `<p>מתוזמן:<br>${wl.map((x) => x.replace(/</g, "&lt;")).join("<br>")}</p>` : ""}
+<form method="post" action="/wake/test${self}"><button>📞 שיחת בדיקה עכשיו</button></form>` : `<p>שיחת טלפון אמיתית שמעירה אותך. בחינם בחשבון ניסיון של Twilio (15 דולר בלי כרטיס אשראי, שיחה שלא נענתה לא עולה כלום).</p>
+<ol><li>הירשם ב-<a href="https://www.twilio.com/try-twilio" target="_blank">twilio.com/try-twilio</a> עם המספר שלך</li><li>ב-Console לחץ <b>Get a phone number</b></li><li>העתק לכאן את <b>Account SID</b>, את <b>Auth Token</b> (לחץ Show) ואת המספר שקיבלת</li></ol>`}
+<form method="post" action="/twilio${self}"><input name="sid" placeholder="Account SID (AC...)" autocomplete="off"><input name="token" placeholder="Auth Token" autocomplete="off"><input name="from" placeholder="המספר מ-Twilio (+1...)" autocomplete="off"><button>שמור</button></form></div>`;
     }
 
     // שלב 2: חיבור לווטסאפ

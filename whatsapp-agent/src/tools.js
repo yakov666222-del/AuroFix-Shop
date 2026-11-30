@@ -11,6 +11,7 @@ import { makeVideo, recentOwnerMedia, VIDEO_SIZES, MUSIC, aiMinutes } from "./vi
 import { generateClip, generateImage, getVideoKey, videoBudget, USD_PER_SECOND, USD_PER_IMAGE, VOICE_MENU } from "./omni.js";
 import { cloudEnabled } from "./cloud.js";
 import { CHECKLIST_TOOL, updateItem } from "./checklist.js";
+import { addWakeup, cancelWakeup, listWakeups, startWakeSession, stopActiveWake, twilioReady } from "./wake.js";
 
 // שינויי מלאי שממתינים לאישור הבעלים ("כן"). מבוצעים רק ב-index.js, לא על ידי המודל.
 export const pendingChanges = [];
@@ -441,6 +442,22 @@ export const OWNER_TOOLS = [
     name: "cancel_reminder",
     description: "מבטל תזכורת לפי מזהה.",
     strict: true,
+    input_schema: strict({ id: { type: "string" } }),
+  },
+  {
+    name: "set_wakeup_call",
+    description:
+      "שיחת השכמה: בשעה שנקבעה היועצת מחייגת לבעלים שיחת טלפון רגילה, ומחייגת שוב כל דקה בערך עד שהוא עונה ולוחץ 1 (עד כחצי שעה). 'at' בפורמט ISO 8601 עם אזור זמן (למשל 2026-12-01T06:30:00+02:00). daily=true כדי שיחזור כל יום באותה שעה. 'now'=true כדי לחייג מיד (בדיקה), ואז at לא משנה.",
+    input_schema: strict({ at: { type: "string" }, daily: { type: "boolean" }, note: { type: "string", description: "משפט קצר שייאמר בשיחה, למשל 'יש לך תיקון בשמונה'. אפשר ריק" }, now: { type: "boolean" } }),
+  },
+  {
+    name: "list_wakeup_calls",
+    description: "מציג את שיחות ההשכמה שנקבעו.",
+    input_schema: strict({}),
+  },
+  {
+    name: "cancel_wakeup_call",
+    description: "מבטל שיחת השכמה לפי מזהה, 'all' לביטול כולן, או 'active' כדי להפסיק לחייג עכשיו.",
     input_schema: strict({ id: { type: "string" } }),
   },
   ...LEDGER_TOOLS,
@@ -894,6 +911,28 @@ export async function runTool(name, input, ctx) {
       return reminders.length
         ? reminders.map((r) => `${r.id}: ${fmt(r.at)} - ${r.text}`).join("\n")
         : "אין תזכורות פתוחות.";
+
+    case "set_wakeup_call": {
+      if (!twilioReady()) return "שיחות השכמה עוד לא מחוברות: צריך להדביק את פרטי Twilio בעמוד ההגדרות של היועצת (כרטיס ⏰ שיחת השכמה). לא נקבע כלום.";
+      try {
+        if (input.now) return `${await startWakeSession(input.note || "")}. אם לא תלחץ 1, אחייג שוב כל דקה בערך.`;
+        const w = addWakeup(input.at, input.daily, input.note);
+        return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? ", וחוזרת כל יום" : ""}. אחייג עד שתענה ותלחץ 1.`;
+      } catch (e) {
+        return `לא נקבע: ${e.message}`;
+      }
+    }
+
+    case "list_wakeup_calls": {
+      const l = listWakeups();
+      return l.length ? l.join("\n") : "אין שיחות השכמה מתוזמנות.";
+    }
+
+    case "cancel_wakeup_call": {
+      if (input.id === "active") return stopActiveWake() ? "הפסקתי לחייג." : "אין כרגע שיחת השכמה פעילה.";
+      const n = cancelWakeup(input.id);
+      return n ? `בוטלו ${n} שיחות השכמה.` : "לא נמצאה שיחת השכמה כזו.";
+    }
 
     case "cancel_reminder": {
       const i = reminders.findIndex((r) => r.id === input.id);
