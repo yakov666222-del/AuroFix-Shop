@@ -54,26 +54,55 @@ async function twilio(p, { method = "GET", form } = {}) {
 
 const xml = (s) => String(s).replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
 // חשבון ניסיון לא מקבל Twiml ישירות, רק כתובת. השרת מחזיר את ההוראות ב-/wake/twiml
+// כדי לוודא שהבעלים באמת ער: היא שואלת שאלת חשבון קצרה, והוא עונה בקול (או מקיש את המספר)
+const VOICE = 'voice="Google.he-IL-Standard-A" language="he-IL"';
+const say = (t) => `<Say ${VOICE}>${xml(t)}</Say>`;
+function newQuestion() {
+  const a = 2 + Math.floor(Math.random() * 8), b = 2 + Math.floor(Math.random() * 8);
+  return { a, b, ans: a + b };
+}
+function gather(token, q, tries) {
+  const ack = `${wakeHooks.origin()}/wake/ack?w=${token}&t=${tries}`;
+  const ask = `כמה זה ${q.a} ועוד ${q.b}? תגיד את התשובה בקול, או תקיש אותה.`;
+  return `<Gather input="speech dtmf" language="he-IL" numDigits="2" timeout="8" speechTimeout="auto" hints="${q.ans}" action="${xml(ack)}" method="POST">${say(ask)}</Gather>`;
+}
 export function wakeTwiml(token) {
-  const note = active && active.token === token ? active.note : "";
-  return twiml(token, note);
-}
-function twiml(token, note) {
-  const ack = `${wakeHooks.origin()}/wake/ack?w=${token}`;
-  const say = `בוקר טוב יעקב. הגיע הזמן לקום.${note ? ` ${note}.` : ""} כדי לעצור את השיחות, לחץ אחת.`;
-  const g = `<Gather numDigits="1" timeout="6" action="${xml(ack)}" method="POST"><Say voice="Google.he-IL-Standard-A" language="he-IL">${xml(say)}</Say></Gather>`;
-  return `<Response>${g}${g}${g}<Say voice="Google.he-IL-Standard-A" language="he-IL">לא לחצת. אתקשר שוב עוד דקה.</Say></Response>`;
+  if (!active || active.token !== token) return `<Response><Hangup/></Response>`;
+  active.q = newQuestion();
+  const hi = `בוקר טוב יעקב. הגיע הזמן לקום.${active.note ? ` ${active.note}.` : ""} כדי שאדע שקמת, תענה לי על שאלה.`;
+  return `<Response>${say(hi)}${gather(token, active.q, 1)}${gather(token, active.q, 1)}${say("לא שמעתי תשובה. אתקשר שוב עוד דקה.")}</Response>`;
 }
 
-// ---------- סבב השכמה: מחייג עד שהבעלים לוחץ 1 ----------
-let active = null; // { token, attempts, callSid, stopped, note }
+// מספרים בעברית עד 20, כפי שהתמלול עלול להחזיר אותם
+const UNITS = { אחת: 1, אחד: 1, שתיים: 2, שניים: 2, שתים: 2, שני: 2, שלוש: 3, שלושה: 3, ארבע: 4, ארבעה: 4, חמש: 5, חמישה: 5, שש: 6, שישה: 6, שבע: 7, שבעה: 7, שמונה: 8, תשע: 9, תשעה: 9 };
+export function spokenNumber(text) {
+  const t = String(text || "").replace(/[.,!?]/g, " ").trim();
+  const d = t.match(/\d+/);
+  if (d) return Number(d[0]);
+  if (/עשרים/.test(t)) return 20;
+  const teen = t.match(/(\S+)\s+עשר(ה)?/);
+  if (teen && UNITS[teen[1]]) return 10 + UNITS[teen[1]];
+  if (/(^|\s)עשר(ה)?($|\s)/.test(t)) return 10;
+  for (const w of t.split(/\s+/)) if (UNITS[w]) return UNITS[w];
+  return null;
+}
 
-export function ackWake(token, digits) {
-  if (!active || !token || token !== active.token) return false;
-  if (String(digits || "").trim() !== "1") return (log(`נלחץ ${digits || "כלום"} (לא 1), ממשיכה`), false);
-  active.stopped = "ack";
-  log("הבעלים לחץ 1 – עוצרת");
-  return true;
+// ---------- סבב השכמה: מחייג עד שהבעלים עונה נכון ----------
+let active = null; // { token, attempts, callSid, stopped, note, q }
+
+/** מחזיר TwiML לתגובה על התשובה של הבעלים */
+export function ackWake(token, digits, speech, tries = 1) {
+  if (!active || !token || token !== active.token || !active.q) return `<Response><Hangup/></Response>`;
+  const heard = digits ? Number(digits) : spokenNumber(speech);
+  if (heard === active.q.ans) {
+    active.stopped = "ack";
+    log(`ענה נכון (${active.q.a}+${active.q.b}=${heard}) – ער, עוצרת`);
+    return `<Response>${say("נכון! בוקר טוב יעקב, שיהיה לך יום מוצלח.")}<Hangup/></Response>`;
+  }
+  log(`תשובה לא נכונה או לא ברורה ("${String(speech || digits || "").slice(0, 40)}"), ניסיון ${tries}`);
+  if (tries >= 3) return `<Response>${say("עוד לא נשמע ער. אתקשר שוב עוד דקה.")}<Hangup/></Response>`;
+  active.q = newQuestion();
+  return `<Response>${say(heard === null ? "לא הבנתי." : "לא נכון.")}${gather(token, active.q, tries + 1)}${say("אתקשר שוב עוד דקה.")}</Response>`;
 }
 export function stopActiveWake() {
   if (!active) return false;
@@ -126,12 +155,12 @@ export async function startWakeSession(note = "") {
         }
         s.callSid = null;
         if (!s.stopped) {
-          log(`לא נלחץ 1, מחייגת שוב בעוד ${RETRY_GAP_MS / 1000} שניות`);
+          log(`לא ענה נכון, מחייגת שוב בעוד ${RETRY_GAP_MS / 1000} שניות`);
           await sleep(RETRY_GAP_MS);
         }
       }
-      if (s.stopped === "ack") await wakeHooks.notify(`☀️ בוקר טוב! ענית ולחצת 1 (אחרי ${s.attempts} ${s.attempts === 1 ? "שיחה" : "שיחות"}). הפסקתי לחייג.`);
-      else if (!s.stopped) await wakeHooks.notify(`⏰ חייגתי ${s.attempts} פעמים ולא לחצת 1. הפסקתי לחייג.`);
+      if (s.stopped === "ack") await wakeHooks.notify(`☀️ בוקר טוב! ענית נכון בשיחה (אחרי ${s.attempts} ${s.attempts === 1 ? "שיחה" : "שיחות"}), אז הפסקתי לחייג.`);
+      else if (!s.stopped) await wakeHooks.notify(`⏰ חייגתי ${s.attempts} פעמים ולא ענית על השאלה. הפסקתי לחייג.`);
     } catch (e) {
       log(`נכשלה: ${e.message}`);
       await wakeHooks.notify(`⚠️ שיחת ההשכמה נכשלה: ${e.message}`).catch(() => {});

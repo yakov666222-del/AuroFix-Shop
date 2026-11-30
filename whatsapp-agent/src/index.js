@@ -966,9 +966,8 @@ http
     }
     if (url.pathname === "/wake/ack" && req.method === "POST") {
       const f = await readBody(req);
-      const ok = ackWake(url.searchParams.get("w"), f.get("Digits"));
       res.writeHead(200, { "Content-Type": "text/xml" });
-      return res.end(`<Response><Say voice="Google.he-IL-Standard-A" language="he-IL">${ok ? "מעולה. בוקר טוב ויום מוצלח." : "לא הבנתי. כדי לעצור, לחץ אחת."}</Say>${ok ? "<Hangup/>" : ""}</Response>`);
+      return res.end(ackWake(url.searchParams.get("w"), f.get("Digits"), f.get("SpeechResult"), Number(url.searchParams.get("t")) || 1));
     }
     if (url.pathname === "/health") {
       res.writeHead(200, { "Content-Type": "text/plain" });
@@ -1196,7 +1195,7 @@ ${media}`}
     if (req.method === "POST" && url.pathname === "/wake/test") {
       try {
         await startWakeSession("זו שיחת בדיקה");
-        return back("📞 מחייגת אליך עכשיו לבדיקה. לחץ 1 כדי לעצור");
+        return back("📞 מחייגת אליך עכשיו לבדיקה. תענה על שאלת החשבון כדי לעצור");
       } catch (e) {
         return back(e.message);
       }
@@ -1336,7 +1335,7 @@ ${hasVideo ? `<p>היועצת יכולה ליצור סרטוני AI אמיתיי
       const ok = twilioReady();
       const wl = listWakeups();
       body += `<div class="card"><h2>⏰ שיחת השכמה ${ok ? "✅ מחובר" : "(לא מחובר)"}</h2>
-${ok ? `<p>היועצת מחייגת אליך בשעה שתבקש, שוב ושוב עד שתענה ותלחץ 1. ${twilioCfg.from ? `מחייגת מ-${twilioCfg.from}.` : ""}</p>${wl.length ? `<p>מתוזמן:<br>${wl.map((x) => x.replace(/</g, "&lt;")).join("<br>")}</p>` : ""}
+${ok ? `<p>היועצת מחייגת אליך בשעה שתבקש, ושואלת שאלת חשבון קצרה. היא מחייגת שוב ושוב עד שתענה נכון (בקול או בהקשה). ${twilioCfg.from ? `מחייגת מ-${twilioCfg.from}.` : ""}</p>${wl.length ? `<p>מתוזמן:<br>${wl.map((x) => x.replace(/</g, "&lt;")).join("<br>")}</p>` : ""}
 <form method="post" action="/wake/test${self}"><button>📞 שיחת בדיקה עכשיו</button></form>` : `<p>שיחת טלפון אמיתית שמעירה אותך. בחינם בחשבון ניסיון של Twilio (15 דולר בלי כרטיס אשראי, שיחה שלא נענתה לא עולה כלום).</p>
 <ol><li>הירשם ב-<a href="https://www.twilio.com/try-twilio" target="_blank">twilio.com/try-twilio</a> עם המספר שלך</li><li>ב-Console לחץ <b>Get a phone number</b></li><li>העתק לכאן את <b>Account SID</b>, את <b>Auth Token</b> (לחץ Show) ואת המספר שקיבלת</li></ol>`}
 <form method="post" action="/twilio${self}"><input name="sid" placeholder="Account SID (AC...)" autocomplete="off"><input name="token" placeholder="Auth Token" autocomplete="off"><input name="from" placeholder="המספר מ-Twilio (+1...)" autocomplete="off"><button>שמור</button></form></div>`;
