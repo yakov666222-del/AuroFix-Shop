@@ -54,23 +54,31 @@ async function twilio(p, { method = "GET", form } = {}) {
 
 const xml = (s) => String(s).replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
 // חשבון ניסיון לא מקבל Twiml ישירות, רק כתובת. השרת מחזיר את ההוראות ב-/wake/twiml
-// כדי לוודא שהבעלים באמת ער: היא שואלת שאלת חשבון קצרה, והוא עונה בקול (או מקיש את המספר)
+// כדי לוודא שהבעלים באמת ער: היא אומרת שתי מילים, והוא צריך לחזור עליהן בקול
 const VOICE = 'voice="Google.he-IL-Standard-A" language="he-IL"';
 const say = (t) => `<Say ${VOICE}>${xml(t)}</Say>`;
+const NOUNS = ["חתול", "כלב", "שולחן", "בננה", "מטוס", "כדור", "עגבנייה", "פיל", "מטריה", "גיטרה", "ספינה", "שעון", "אופניים", "תפוח", "ענן", "דג", "כובע", "פרפר"];
+const COLORS = ["אדום", "כחול", "ירוק", "צהוב", "סגול", "כתום", "ורוד", "שחור", "לבן"];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
 function newQuestion() {
-  const a = 2 + Math.floor(Math.random() * 8), b = 2 + Math.floor(Math.random() * 8);
-  return { a, b, ans: a + b };
+  return { words: [pick(NOUNS), pick(COLORS)] };
 }
+const norm = (t) => String(t || "").replace(/[^\u0590-\u05FF\s]/g, " ").replace(/[\u0591-\u05C7]/g, "").replace(/\s+/g, " ").trim();
+// סובלני לתמלול: מקבל גם עם ה' הידיעה, ו', או צורת נקבה (כחולה, ירוקה)
+const said = (heard, w) => norm(heard).split(" ").some((x) => {
+  const y = x.replace(/^[הוש]/, "");
+  return x === w || y === w || x.startsWith(w) || y.startsWith(w);
+});
 function gather(token, q, tries) {
   const ack = `${wakeHooks.origin()}/wake/ack?w=${token}&t=${tries}`;
-  const ask = `כמה זה ${q.a} ועוד ${q.b}? תגיד את התשובה בקול, או תקיש אותה.`;
+  const ask = `תחזור אחריי על שתי מילים: ${q.words[0]}, ${q.words[1]}.`;
   // השאלה מחוץ ל-Gather: נשמעת עד הסוף, ורק אז מקשיבים (אחרת רעש קוטע אותה באמצע)
-  return `${say(ask)}<Gather input="speech dtmf" language="he-IL" numDigits="2" timeout="8" speechTimeout="auto" hints="${q.ans}" action="${xml(ack)}" method="POST"></Gather>`;
+  return `${say(ask)}<Gather input="speech" language="he-IL" timeout="8" speechTimeout="auto" hints="${xml(q.words.join(", "))}" action="${xml(ack)}" method="POST"></Gather>`;
 }
 export function wakeTwiml(token) {
   if (!active || active.token !== token) return `<Response><Hangup/></Response>`;
   active.q = newQuestion();
-  const hi = `בוקר טוב יעקב. הגיע הזמן לקום.${active.note ? ` ${active.note}.` : ""} כדי שאדע שקמת, תענה לי על שאלה.`;
+  const hi = `בוקר טוב יעקב. הגיע הזמן לקום.${active.note ? ` ${active.note}.` : ""} כדי שאדע שקמת, תחזור אחריי על שתי מילים.`;
   return `<Response>${say(hi)}${gather(token, active.q, 1)}${gather(token, active.q, 1)}${say("לא שמעתי תשובה. אתקשר שוב עוד דקה.")}</Response>`;
 }
 
@@ -94,17 +102,17 @@ let active = null; // { token, attempts, callSid, stopped, note, q }
 /** מחזיר TwiML לתגובה על התשובה של הבעלים */
 export function ackWake(token, digits, speech, tries = 1) {
   if (!active || !token || token !== active.token || !active.q) return `<Response><Hangup/></Response>`;
-  const heard = digits ? Number(digits) : spokenNumber(speech);
-  if (heard === active.q.ans) {
+  const ok = active.q.words.every((w) => said(speech, w));
+  if (ok) {
     active.stopped = "ack";
-    log(`ענה נכון (${active.q.a}+${active.q.b}=${heard}) – ער, עוצרת`);
+    log(`חזר נכון על "${active.q.words.join(" ")}" – ער, עוצרת`);
     talks.set(token, { reply: null, at: Date.now() });
     return `<Response>${say("נכון! בוקר טוב יעקב. אני מקשיבה, אפשר לדבר איתי חופשי.")}${talkGather(token)}</Response>`;
   }
-  log(`תשובה לא נכונה או לא ברורה ("${String(speech || digits || "").slice(0, 40)}"), ניסיון ${tries}`);
+  log(`ביקשתי "${active.q.words.join(" ")}", שמעתי "${String(speech || "").slice(0, 40)}" (ניסיון ${tries})`);
   if (tries >= 3) return `<Response>${say("עוד לא נשמע ער. אתקשר שוב עוד דקה.")}<Hangup/></Response>`;
   active.q = newQuestion();
-  return `<Response>${say(heard === null ? "לא הבנתי." : "לא נכון.")}${gather(token, active.q, tries + 1)}${say("אתקשר שוב עוד דקה.")}</Response>`;
+  return `<Response>${say(speech ? "לא שמעתי טוב. ננסה מילים אחרות." : "לא שמעתי כלום.")}${gather(token, active.q, tries + 1)}${say("אתקשר שוב עוד דקה.")}</Response>`;
 }
 // ---------- דיבור חופשי בשיחה ----------
 // Twilio מחכה לכל תשובה מהשרת רק 5 שניות, והמוח צריך יותר. לכן עונים "רגע", מחכים, ובודקים שוב.

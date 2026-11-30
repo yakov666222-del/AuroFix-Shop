@@ -447,7 +447,7 @@ export const OWNER_TOOLS = [
   {
     name: "set_wakeup_call",
     description:
-      "שיחת השכמה: בשעה שנקבעה היועצת מחייגת לבעלים שיחת טלפון רגילה, ומחייגת שוב כל דקה בערך עד שהוא עונה נכון על שאלת חשבון קצרה בקול (עד כחצי שעה). 'at' בפורמט ISO 8601 עם אזור זמן (למשל 2026-12-01T06:30:00+02:00). daily=true כדי שיחזור כל יום באותה שעה. 'now'=true כדי לחייג מיד (בדיקה), ואז at לא משנה.",
+      "שיחת השכמה: בשעה שנקבעה היועצת מחייגת לבעלים שיחת טלפון רגילה, ומחייגת שוב כל דקה בערך עד שהוא חוזר בקול על שתי מילים שהיא אומרת (עד כחצי שעה). 'at' בפורמט ISO 8601 עם אזור זמן (למשל 2026-12-01T06:30:00+02:00). daily=true כדי שיחזור כל יום באותה שעה. 'now'=true כדי לחייג מיד (בדיקה), ואז at לא משנה.",
     input_schema: strict({ at: { type: "string" }, daily: { type: "boolean" }, note: { type: "string", description: "משפט קצר שייאמר בשיחה, למשל 'יש לך תיקון בשמונה'. אפשר ריק" }, now: { type: "boolean" } }),
   },
   {
@@ -915,9 +915,9 @@ export async function runTool(name, input, ctx) {
     case "set_wakeup_call": {
       if (!twilioReady()) return "שיחות השכמה עוד לא מחוברות: צריך להדביק את פרטי Twilio בעמוד ההגדרות של היועצת (כרטיס ⏰ שיחת השכמה). לא נקבע כלום.";
       try {
-        if (input.now) return `${await startWakeSession(input.note || "")}. אם לא תענה נכון על שאלת החשבון, אחייג שוב כל דקה בערך.`;
+        if (input.now) return `${await startWakeSession(input.note || "")}. אם לא תחזור אחריי על שתי המילים, אחייג שוב כל דקה בערך.`;
         const w = addWakeup(input.at, input.daily, input.note);
-        return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? ", וחוזרת כל יום" : ""}. אחייג עד שתענה נכון על שאלת החשבון.`;
+        return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? ", וחוזרת כל יום" : ""}. אחייג עד שתחזור אחריי על שתי מילים.`;
       } catch (e) {
         return `לא נקבע: ${e.message}`;
       }
