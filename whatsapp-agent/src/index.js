@@ -30,7 +30,7 @@ import { transcribeAudio } from "./gemini.js";
 import * as push from "./push.js";
 import { openItems } from "./checklist.js";
 import { handleShortcut } from "./shortcut.js";
-import { ackWake, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
+import { ackWake, wakeTalk, wakeReply, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
 
 const logger = pino({ level: process.env.LOG_LEVEL || "warn" });
 const TAKEOVER_MIN = Number(process.env.TAKEOVER_MINUTES || 60);
@@ -483,6 +483,7 @@ hooks.link = (p) => `${publicOrigin}${p}?key=${encodeURIComponent(process.env.QR
 wakeHooks.ownerPhone = () => cloud.cfg.ownerPhone || "";
 wakeHooks.origin = () => publicOrigin;
 wakeHooks.notify = (t) => notifyOwner(t);
+wakeHooks.ask = async (t) => (await ownerReply(t, [], false)) || "";
 hooks.voicesLink = () => `${publicOrigin}/voices?key=${encodeURIComponent(process.env.QR_PAGE_KEY || "")}`;
 hooks.sendMedia = async (m) => {
   waSent++;
@@ -963,6 +964,15 @@ http
     if (url.pathname === "/wake/twiml") {
       res.writeHead(200, { "Content-Type": "text/xml" });
       return res.end(wakeTwiml(url.searchParams.get("w")));
+    }
+    if (url.pathname === "/wake/talk" && req.method === "POST") {
+      const f = await readBody(req);
+      res.writeHead(200, { "Content-Type": "text/xml" });
+      return res.end(wakeTalk(url.searchParams.get("w"), f.get("SpeechResult")));
+    }
+    if (url.pathname === "/wake/reply") {
+      res.writeHead(200, { "Content-Type": "text/xml" });
+      return res.end(wakeReply(url.searchParams.get("w")));
     }
     if (url.pathname === "/wake/ack" && req.method === "POST") {
       const f = await readBody(req);

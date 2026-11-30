@@ -26,7 +26,7 @@ export const wakeups = load(WAKE_FILE, []); // [{ id, at, daily, note }]
 const saveWakeups = () => fs.writeFileSync(WAKE_FILE, JSON.stringify(wakeups, null, 1));
 
 // מה שהשרת צריך מבחוץ: למי להתקשר, כתובת ציבורית, והודעה לבעלים בווטסאפ
-export const wakeHooks = { ownerPhone: () => "", origin: () => "", notify: async () => {} };
+export const wakeHooks = { ownerPhone: () => "", origin: () => "", notify: async () => {}, ask: async () => "" };
 
 const log = (t) => console.log(`⏰ שיחת השכמה: ${t}`);
 const fmt = (ts) => new Date(ts).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -64,7 +64,8 @@ function newQuestion() {
 function gather(token, q, tries) {
   const ack = `${wakeHooks.origin()}/wake/ack?w=${token}&t=${tries}`;
   const ask = `כמה זה ${q.a} ועוד ${q.b}? תגיד את התשובה בקול, או תקיש אותה.`;
-  return `<Gather input="speech dtmf" language="he-IL" numDigits="2" timeout="8" speechTimeout="auto" hints="${q.ans}" action="${xml(ack)}" method="POST">${say(ask)}</Gather>`;
+  // השאלה מחוץ ל-Gather: נשמעת עד הסוף, ורק אז מקשיבים (אחרת רעש קוטע אותה באמצע)
+  return `${say(ask)}<Gather input="speech dtmf" language="he-IL" numDigits="2" timeout="8" speechTimeout="auto" hints="${q.ans}" action="${xml(ack)}" method="POST"></Gather>`;
 }
 export function wakeTwiml(token) {
   if (!active || active.token !== token) return `<Response><Hangup/></Response>`;
@@ -97,13 +98,50 @@ export function ackWake(token, digits, speech, tries = 1) {
   if (heard === active.q.ans) {
     active.stopped = "ack";
     log(`ענה נכון (${active.q.a}+${active.q.b}=${heard}) – ער, עוצרת`);
-    return `<Response>${say("נכון! בוקר טוב יעקב, שיהיה לך יום מוצלח.")}<Hangup/></Response>`;
+    talks.set(token, { reply: null, at: Date.now() });
+    return `<Response>${say("נכון! בוקר טוב יעקב. אני מקשיבה, אפשר לדבר איתי חופשי.")}${talkGather(token)}</Response>`;
   }
   log(`תשובה לא נכונה או לא ברורה ("${String(speech || digits || "").slice(0, 40)}"), ניסיון ${tries}`);
   if (tries >= 3) return `<Response>${say("עוד לא נשמע ער. אתקשר שוב עוד דקה.")}<Hangup/></Response>`;
   active.q = newQuestion();
   return `<Response>${say(heard === null ? "לא הבנתי." : "לא נכון.")}${gather(token, active.q, tries + 1)}${say("אתקשר שוב עוד דקה.")}</Response>`;
 }
+// ---------- דיבור חופשי בשיחה ----------
+// Twilio מחכה לכל תשובה מהשרת רק 5 שניות, והמוח צריך יותר. לכן עונים "רגע", מחכים, ובודקים שוב.
+// בחשבון ניסיון יש עד 10 מעברים כאלה בשיחה, אז יוצא בערך 3-4 משפטים הלוך ושוב.
+const talks = new Map(); // token -> { reply, at }
+const talkGather = (token) =>
+  `<Gather input="speech" language="he-IL" timeout="7" speechTimeout="auto" action="${xml(`${wakeHooks.origin()}/wake/talk?w=${token}`)}" method="POST"></Gather>${say("לא שמעתי. יום מוצלח, ביי.")}<Hangup/>`;
+const forSpeech = (t) =>
+  String(t || "").replace(/https?:\/\/\S+/g, "").replace(/[*_~`#>|]/g, " ").replace(/\p{Extended_Pictographic}|️|‍/gu, "").replace(/₪/g, " שקל ").replace(/\s+/g, " ").trim().slice(0, 700);
+
+export function wakeTalk(token, speech) {
+  const t = talks.get(token);
+  if (!t) return `<Response><Hangup/></Response>`;
+  const text = String(speech || "").trim();
+  if (!text || /^(ביי|להתראות|תודה ביי|זהו|יאללה ביי)\.?$/.test(text)) {
+    talks.delete(token);
+    return `<Response>${say("ביי, יום מוצלח.")}<Hangup/></Response>`;
+  }
+  log(`הבעלים אמר: "${text.slice(0, 80)}"`);
+  t.reply = null;
+  wakeHooks.ask(`(הודעה קולית בשיחת טלפון. תעני קצר, במשפט או שניים, בלי רשימות ובלי קישורים) ${text}`)
+    .then((r) => ((t.reply = forSpeech(r) || "לא הצלחתי לענות."), log(`ענתה: "${t.reply.slice(0, 80)}"`)))
+    .catch(() => (t.reply = "סליחה, לא הצלחתי לענות עכשיו."));
+  return `<Response>${say("רגע.")}<Pause length="3"/><Redirect method="POST">${xml(`${wakeHooks.origin()}/wake/reply?w=${token}`)}</Redirect></Response>`;
+}
+export function wakeReply(token) {
+  const t = talks.get(token);
+  if (!t) return `<Response><Hangup/></Response>`;
+  if (t.reply === null) return `<Response><Pause length="4"/><Redirect method="POST">${xml(`${wakeHooks.origin()}/wake/reply?w=${token}`)}</Redirect></Response>`;
+  const r = t.reply;
+  t.reply = null;
+  return `<Response>${say(r)}${talkGather(token)}</Response>`;
+}
+setInterval(() => {
+  for (const [k, v] of talks) if (Date.now() - v.at > 15 * 60_000) talks.delete(k);
+}, 60_000).unref();
+
 export function stopActiveWake() {
   if (!active) return false;
   active.stopped = "cancel";
