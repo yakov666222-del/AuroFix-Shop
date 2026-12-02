@@ -119,7 +119,7 @@ async function load() {
 }
 
 function showChips() {
-  for (const s of ["אני בנקודת אפס, מאיפה מתחילים?", "מה חסר במלאי?", "מה התיקונים הפתוחים?", "איך אני מתמחר תיקון מסך?"]) {
+  for (const s of ["אני בנקודת אפס, מאיפה מתחילים?", "מה חסר במלאי?", "מה התיקונים הפתוחים?", "איך אני מתמחר תיקון מסך?", "💙 קשה לי היום"]) {
     const b = document.createElement("button"); b.type = "button"; b.textContent = s;
     b.onclick = () => send(s); chips.appendChild(b);
   }

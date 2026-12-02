@@ -7,6 +7,7 @@ import { DATA_DIR, getHistory, appendHistory, memory } from "./store.js";
 import { runGemini, runWebTool, setQuickFail, WEB_CLIENT_TOOLS } from "./gemini.js";
 import { replyAppendix } from "./tools.js";
 import { checklistBlock } from "./checklist.js";
+import { WELLBEING_PROMPT } from "./wellbeing.js";
 
 // המפתחות נלקחים מ-.env או מהקבצים בתיקיית data (שנשמרים דרך עמוד ההגדרה)
 function readKey(envName, file) {
@@ -238,6 +239,8 @@ const OWNER_SYSTEM = `# הנחיות הסוכן: מלווה עסקי למעבד�
 
 ## עיצוב לווטסאפ
 בלי Markdown: אין # ואין טבלאות. להדגשה *כוכביות*, לרשימה קצרה • או 1. 2. 3.
+
+${WELLBEING_PROMPT}
 
 ## מידע על העסק (מהקובץ business.md)
 ${businessInfo}`;

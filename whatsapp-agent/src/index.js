@@ -29,6 +29,7 @@ import { VOICE_MENU } from "./omni.js";
 import { transcribeAudio } from "./gemini.js";
 import * as push from "./push.js";
 import { openItems } from "./checklist.js";
+import { crisisBlock, isRisk, saveHealth } from "./wellbeing.js";
 import { handleShortcut } from "./shortcut.js";
 import { ackWake, wakeTalk, wakeReply, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
 
@@ -161,6 +162,7 @@ const HELP = () => `🤖 *המלווה העסקי של המעבדה*
 
 פקודות מהירות:
 !זיכרון - מה אני זוכר עליך
+!מצב רוח - כשקשה, יש לי כלים בשבילך 💙
 !אפס - התחלת שיחה חדשה (הזיכרון הקבוע נשאר)
 !הפעל / !כבה - מענה אוטומטי ללקוחות (כרגע ${settings.autoReply ? "פועל" : "כבוי"})
 !סטטוס - מצב הסוכן
@@ -336,7 +338,21 @@ async function collectImage(m) {
 }
 
 // ---------- הודעה ממך ליועץ (משותף לכל הערוצים) ----------
-async function ownerReply(text, images, isVoice, { voice = false } = {}) {
+// רשת ביטחון: אם הבעלים כותב משהו שמרמז על פגיעה בעצמו, קווי החירום מצורפים לתשובה תמיד,
+// בלי תלות במה שהמודל ענה (או אם לא ענה בכלל)
+async function ownerReply(text, images, isVoice, opts = {}) {
+  let reply;
+  try {
+    reply = await ownerReplyInner(text, images, isVoice, opts);
+  } catch (e) {
+    if (!isRisk(text)) throw e;
+  }
+  if (!isRisk(text)) return reply;
+  auditLog({ action: "wellbeing_crisis_lines", summary: "צורפו קווי חירום", ok: true });
+  return reply ? `${reply}\n\n${crisisBlock()}` : crisisBlock();
+}
+
+async function ownerReplyInner(text, images, isVoice, { voice = false } = {}) {
   if (isVoice) return "🎤 עדיין אין לי אפשרות לשמוע הודעות קוליות. אפשר להקליד, או להשתמש בהכתבה של המקלדת (המיקרופון במקלדת).";
   text = text || "";
   if (!text && !images.length) return null;
@@ -347,6 +363,7 @@ async function ownerReply(text, images, isVoice, { voice = false } = {}) {
   }
   const confirm = pendingChanges.length ? await handleConfirmation(text) : null;
   if (confirm) return confirm;
+  if (/^!\s*מצב\s*רוח/.test(text.trim())) text = "(מערכת: הבעלים כתב !מצב רוח, כלומר הוא מבקש תמיכה רגשית עכשיו. התחילי לפי הנחיות התמיכה הרגשית.) " + text.trim().replace(/^!\s*מצב\s*רוח/, "").trim();
   const quick = text.startsWith("!") ? await handleCommand(text) : null;
   if (quick) return quick;
   try {
@@ -1162,6 +1179,23 @@ ${media}`}
       const notes = [hadImages ? `🖼️ ${hadImages} קבצים (תמונות/סרטון) נשלחו אליך בווטסאפ.` : "", hadQuiz ? "☑️ השאלות לבחירה נשלחו אליך בווטסאפ, עם כפתורים." : ""].filter(Boolean).join("\n");
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ reply: notes ? `${reply}\n\n${notes}` : reply }));
+    }
+    // ---------- אפליקציית בריאות: אוטומציה בקיצורים שולחת נתונים יומיים ----------
+    if (url.pathname === "/wellbeing/health" && req.method === "POST") {
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) {
+        size += c.length;
+        if (size > 64 * 1024) break;
+        chunks.push(c);
+      }
+      let body = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {}
+      const out = saveHealth(body);
+      res.writeHead(out.ok ? 200 : 400, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(out));
     }
     // ---------- קיצור Apple Shortcuts ("עוזר יעקב"): הוראה בעברית -> פעולה באייפון ----------
     if (url.pathname === "/shortcut" && req.method === "POST") {

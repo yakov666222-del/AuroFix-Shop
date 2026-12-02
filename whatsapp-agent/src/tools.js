@@ -11,6 +11,7 @@ import { makeVideo, recentOwnerMedia, VIDEO_SIZES, MUSIC, aiMinutes } from "./vi
 import { generateClip, generateImage, getVideoKey, videoBudget, USD_PER_SECOND, USD_PER_IMAGE, VOICE_MENU } from "./omni.js";
 import { cloudEnabled } from "./cloud.js";
 import { CHECKLIST_TOOL, updateItem } from "./checklist.js";
+import { WELLBEING_TOOLS, runWellbeingTool } from "./wellbeing.js";
 import { addWakeup, cancelWakeup, listWakeups, startWakeSession, stopActiveWake, twilioReady } from "./wake.js";
 
 // שינויי מלאי שממתינים לאישור הבעלים ("כן"). מבוצעים רק ב-index.js, לא על ידי המודל.
@@ -462,6 +463,7 @@ export const OWNER_TOOLS = [
   },
   ...LEDGER_TOOLS,
   CHECKLIST_TOOL,
+  ...WELLBEING_TOOLS,
   ...(lab.labEnabled ? LAB_TOOLS : [])
 ];
 
@@ -519,6 +521,12 @@ export async function runTool(name, input, ctx) {
 
     case "update_checklist":
       return updateItem(input);
+
+    case "mood_log":
+    case "mood_summary":
+    case "coping_tool":
+    case "safety_plan":
+      return runWellbeingTool(name, input);
 
     case "record_transaction": {
       if (!(input.amount > 0)) return "הסכום חייב להיות חיובי.";
