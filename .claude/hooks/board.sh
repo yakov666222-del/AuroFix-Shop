@@ -11,7 +11,11 @@ let s="";process.stdin.on("data",d=>s+=d).on("end",async()=>{
   let j={};try{j=JSON.parse(s)}catch(_){}
   const LIM=30000;
   const cut=(v,n)=>{v=typeof v==="string"?v:JSON.stringify(v??"");return v.length>n?v.slice(0,n)+"…":v};
-  const hide=v=>cut(v,LIM).replace(/(api[_-]?key|token|secret|password|authorization)(["'"'"'\s:=]+)[^"'"'"'\s,}]+/gi,"$1$2••••");
+  // keys can arrive escaped (\u0065 instead of e) or as known prefixes: decode first, then hide
+  const dec=t=>t.replace(/\\+u([0-9a-fA-F]{4})/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
+  const hide=v=>dec(cut(v,LIM))
+    .replace(/(api[_-]?key|access[_-]?key[_-]?id|token|secret|password|authorization|credential)(["'"'"'\\\s:=]+)[^"'"'"'\\\s,}]+/gi,"$1$2••••")
+    .replace(/\b(sk-ant-|tvly-|AIza|AQ\.|tsec_|tid_|ghp_|gho_|xox[bp]-|AC[0-9a-f]{32})[A-Za-z0-9_+\/=.-]*/g,"$1••••");
   const post=o=>fetch(process.env.URL,{method:"POST",headers:{"Authorization":"Bearer "+process.env.BOARD_TOKEN,"Content-Type":"application/json"},body:JSON.stringify(o),signal:AbortSignal.timeout(3000)}).catch(()=>{});
   const base={sid:j.session_id,repo:process.env.REPO,cwd:j.cwd};
   const out={...base,ev:j.hook_event_name,tool:j.tool_name,prompt:j.prompt?hide(j.prompt):undefined};
