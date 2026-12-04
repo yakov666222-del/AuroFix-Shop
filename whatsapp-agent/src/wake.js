@@ -218,7 +218,8 @@ export async function startWakeSession(note = "") {
 }
 
 // ---------- השכמות מתוזמנות ----------
-export function addWakeup(atIso, daily = false, note = "") {
+// days: ימים בשבוע שבהם מחייגים (0=ראשון ... 6=שבת, לפי שעון ישראל). בלי days = כל יום
+export function addWakeup(atIso, daily = false, note = "", days = null) {
   const at = Date.parse(atIso);
   if (Number.isNaN(at)) throw new Error("פורמט זמן לא תקין");
   if (at < Date.now() - 60_000) throw new Error("השעה הזו כבר עברה");
@@ -227,10 +228,11 @@ export function addWakeup(atIso, daily = false, note = "") {
   if (dup) return dup;
   // "בוקר טוב יעקב" כבר נאמר בתחילת השיחה, אז לא חוזרים עליו בהערה
   note = String(note || "").replace(/בוקר טוב(,)? ?יעקב[,.]?|זו שיחת ההשכמה שלך\.?/g, "").trim();
-  const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: note.slice(0, 120) };
+  const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: note.slice(0, 120), ...(Array.isArray(days) && days.length ? { days: [...new Set(days.map(Number).filter((d) => d >= 0 && d <= 6))] } : {}) };
+  skipOffDays(w);
   wakeups.push(w);
   saveWakeups();
-  log(`נקבעה ל-${fmt(w.at)}${w.daily ? " (כל יום)" : ""}`);
+  log(`נקבעה ל-${fmt(w.at)}${repeatLabel(w)}`);
   return w;
 }
 export function cancelWakeup(id) {
@@ -246,14 +248,26 @@ export function cancelWakeup(id) {
   saveWakeups();
   return 1;
 }
-export const listWakeups = () => wakeups.map((w) => `${w.id}: ${fmt(w.at)}${w.daily ? " (כל יום)" : ""}${w.note ? ` - ${w.note}` : ""}`);
+export const listWakeups = () => wakeups.map((w) => `${w.id}: ${fmt(w.at)}${repeatLabel(w)}${w.note ? ` - ${w.note}` : ""}`);
+
+const ilDay = (ts) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Date(ts).toLocaleString("en-US", { timeZone: "Asia/Jerusalem", weekday: "short" }));
+// מקדם את השעה הבאה ליום שמותר לחייג בו (למשל מדלג על שבת)
+function skipOffDays(w) {
+  if (!w.daily || !w.days) return;
+  for (let i = 0; i < 7 && !w.days.includes(ilDay(w.at)); i++) w.at += 24 * 3600_000;
+}
+const DAY_NAMES = ["א'", "ב'", "ג'", "ד'", "ה'", "ו'", "ש'"];
+const repeatLabel = (w) => (w.daily ? (w.days ? ` (ימים ${w.days.map((d) => DAY_NAMES[d]).join(",")})` : " (כל יום)") : "");
 
 export function checkWakeups() {
   const due = wakeups.filter((w) => w.at <= Date.now());
   if (!due.length) return;
   for (const w of due) {
     startWakeSession(w.note).catch((e) => wakeHooks.notify(`⚠️ שיחת ההשכמה לא יצאה: ${e.message}`).catch(() => {}));
-    if (w.daily) while (w.at <= Date.now()) w.at += 24 * 3600_000;
+    if (w.daily) {
+      while (w.at <= Date.now()) w.at += 24 * 3600_000;
+      skipOffDays(w);
+    }
     else wakeups.splice(wakeups.indexOf(w), 1);
   }
   saveWakeups();
