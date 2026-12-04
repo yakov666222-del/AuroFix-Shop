@@ -225,7 +225,11 @@ export function addWakeup(atIso, daily = false, note = "", days = null) {
   if (at < Date.now() - 60_000) throw new Error("השעה הזו כבר עברה");
   // אותה שעה כבר קבועה? לא יוצרים כפילות (אחרת הוא יקבל שתי שיחות באותו בוקר)
   const dup = wakeups.find((x) => Math.abs(x.at - at) < 60_000 && x.daily === Boolean(daily));
-  if (dup) return dup;
+  if (dup) {
+    // אותה שעה עם ימים אחרים: מעדכנים את הימים במקום להתעלם מהבקשה
+    if (Array.isArray(days) && days.length) { dup.days = [...new Set(days.map(Number).filter((d) => d >= 0 && d <= 6))]; skipOffDays(dup); saveWakeups(); log(`עודכנה ל-${fmt(dup.at)}${repeatLabel(dup)}`); }
+    return dup;
+  }
   // "בוקר טוב יעקב" כבר נאמר בתחילת השיחה, אז לא חוזרים עליו בהערה
   note = String(note || "").replace(/בוקר טוב(,)? ?יעקב[,.]?|זו שיחת ההשכמה שלך\.?/g, "").trim();
   const w = { id: Math.random().toString(36).slice(2, 7), at, daily: Boolean(daily), note: note.slice(0, 120), ...(Array.isArray(days) && days.length ? { days: [...new Set(days.map(Number).filter((d) => d >= 0 && d <= 6))] } : {}) };

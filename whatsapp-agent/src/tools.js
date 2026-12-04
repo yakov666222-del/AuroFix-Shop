@@ -927,7 +927,7 @@ export async function runTool(name, input, ctx) {
       try {
         if (input.now) return `${await startWakeSession(input.note || "")}. אם לא תחזור אחריי על שתי המילים, אחייג שוב כל דקה בערך.`;
         const w = addWakeup(input.at, input.daily, input.note, input.days);
-        return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? ", וחוזרת כל יום" : ""}. אחייג עד שתחזור אחריי על שתי מילים.`;
+        return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? (w.days ? `, וחוזרת בימים ${w.days.map((d) => ["א'","ב'","ג'","ד'","ה'","ו'","ש'"][d]).join(",")} (לא בימים האחרים)` : ", וחוזרת כל יום") : ""}. אחייג עד שתחזור אחריי על שתי מילים.`;
       } catch (e) {
         return `לא נקבע: ${e.message}`;
       }
