@@ -448,8 +448,8 @@ export const OWNER_TOOLS = [
   {
     name: "set_wakeup_call",
     description:
-      "שיחת השכמה: בשעה שנקבעה היועצת מחייגת לבעלים שיחת טלפון רגילה, ומחייגת שוב כל דקה בערך עד שהוא חוזר בקול על שתי מילים שהיא אומרת (עד כחצי שעה). 'at' בפורמט ISO 8601 עם אזור זמן (למשל 2026-12-01T06:30:00+02:00). daily=true כדי שיחזור כל יום באותה שעה. 'now'=true כדי לחייג מיד (בדיקה), ואז at לא משנה.",
-    input_schema: strict({ at: { type: "string" }, daily: { type: "boolean" }, note: { type: "string", description: "משפט קצר שייאמר בשיחה, למשל 'יש לך תיקון בשמונה'. אפשר ריק" }, now: { type: "boolean" } }),
+      "שיחת השכמה: בשעה שנקבעה היועצת מחייגת לבעלים שיחת טלפון רגילה, ומחייגת שוב כל דקה בערך עד שהוא חוזר בקול על שתי מילים שהיא אומרת (עד כחצי שעה). 'at' בפורמט ISO 8601 עם אזור זמן (למשל 2026-12-01T06:30:00+02:00). daily=true כדי שיחזור כל יום באותה שעה. days: ימים בשבוע לחזרה (0=ראשון ... 6=שבת), למשל ראשון עד שישי = [0,1,2,3,4,5]; ריק = כל יום. 'now'=true כדי לחייג מיד (בדיקה), ואז at לא משנה.",
+    input_schema: strict({ at: { type: "string" }, daily: { type: "boolean" }, note: { type: "string", description: "משפט קצר שייאמר בשיחה, למשל 'יש לך תיקון בשמונה'. אפשר ריק" }, now: { type: "boolean" }, days: { type: "array", items: { type: "integer" }, description: "ימים בשבוע (0=ראשון ... 6=שבת). ריק = כל יום" } }),
   },
   {
     name: "list_wakeup_calls",
@@ -522,6 +522,8 @@ export async function runTool(name, input, ctx) {
     case "update_checklist":
       return updateItem(input);
 
+    case "wellbeing_overview":
+    case "plan_activity":
     case "mood_log":
     case "mood_summary":
     case "coping_tool":
@@ -924,7 +926,7 @@ export async function runTool(name, input, ctx) {
       if (!twilioReady()) return "שיחות השכמה עוד לא מחוברות: צריך להדביק את פרטי Twilio בעמוד ההגדרות של היועצת (כרטיס ⏰ שיחת השכמה). לא נקבע כלום.";
       try {
         if (input.now) return `${await startWakeSession(input.note || "")}. אם לא תחזור אחריי על שתי המילים, אחייג שוב כל דקה בערך.`;
-        const w = addWakeup(input.at, input.daily, input.note);
+        const w = addWakeup(input.at, input.daily, input.note, input.days);
         return `שיחת השכמה ${w.id} נקבעה ל-${fmt(w.at)}${w.daily ? ", וחוזרת כל יום" : ""}. אחייג עד שתחזור אחריי על שתי מילים.`;
       } catch (e) {
         return `לא נקבע: ${e.message}`;
