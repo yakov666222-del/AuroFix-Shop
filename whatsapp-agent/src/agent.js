@@ -4,7 +4,8 @@ import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { CUSTOMER_TOOLS, OWNER_TOOLS, runTool } from "./tools.js";
 import { DATA_DIR, getHistory, appendHistory, memory } from "./store.js";
-import { runGemini, runWebTool, setQuickFail, WEB_CLIENT_TOOLS } from "./gemini.js";
+import { geminiText, runGemini, runWebTool, setQuickFail, WEB_CLIENT_TOOLS } from "./gemini.js";
+import { recordEvidence } from "./factcheck.js";
 import { replyAppendix } from "./tools.js";
 import { checklistBlock } from "./checklist.js";
 import { WELLBEING_PROMPT } from "./wellbeing.js";
@@ -294,6 +295,26 @@ function sources(content) {
  * @param {object} ctx - פונקציות לשליחה (ראה tools.js)
  */
 let geminiDownUntil = 0;
+
+// לבודק העובדות: מוח שני בלי כלים. קודם Gemini החינמי, ואם הוא לא זמין Claude Haiku
+export async function checkCall(system, text) {
+  if (geminiKey() && Date.now() >= geminiDownUntil) {
+    try {
+      const out = await geminiText(geminiKey(), system, text);
+      if (out) return out;
+    } catch (e) {
+      console.log(`⚠️ בודק העובדות: Gemini לא ענה (${String(e?.message || e).slice(0, 80)})`);
+    }
+  }
+  if (!claudeKey()) return "";
+  const r = await getClient().messages.create({ model: MODEL, max_tokens: 1500, system, messages: [{ role: "user", content: text }] });
+  return r.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+}
+// ההקשר שהבודק מקבל: הזמן, הזיכרון, הרשימה הקבועה וההודעות האחרונות
+export function checkContext(key) {
+  const recent = getHistory(key).slice(-6).map((m) => `${m.role === "assistant" ? "העוזרת" : "הבעלים"}: ${String(m.content).slice(0, 600)}`).join("\n");
+  return `${nowLine()}\n${memoryBlock()}\n\n${checklistBlock()}\n\nהודעות אחרונות:\n${recent}`;
+}
 export async function runAgent(mode, key, text, images, ctx) {
   const isOwner = mode === "owner";
   if (!provider()) throw new Error("עדיין לא הוגדר מפתח. פתח את עמוד ההגדרה והדבק מפתח של Gemini או Claude.");
@@ -411,6 +432,7 @@ async function runViaClaude(isOwner, key, text, images, ctx) {
         const web = isOwner ? await runWebTool(block.name, block.input, geminiKey()) : null;
         if (web) webSources.push(...web.sources);
         const out = web ? web.text : await runTool(block.name, block.input, ctx);
+        recordEvidence(block.name, block.input, out);
         results.push({ type: "tool_result", tool_use_id: block.id, content: out });
       } catch (err) {
         results.push({ type: "tool_result", tool_use_id: block.id, content: String(err.message || err), is_error: true });

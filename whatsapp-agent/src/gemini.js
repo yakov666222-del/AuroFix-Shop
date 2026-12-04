@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "./store.js";
 import net from "node:net";
+import { recordEvidence } from "./factcheck.js";
 
 let ai = null;
 let aiKey = null;
@@ -318,11 +319,18 @@ export async function runGemini({ apiKey, system, tools, history, text, images, 
       } catch (e) {
         result = `שגיאה: ${e.message || e}`;
       }
+      recordEvidence(call.name, call.args, result);
       parts.push({ functionResponse: { name: call.name, id: call.id, response: { result } } });
     }
     contents.push({ role: "user", parts });
   }
   return { text: "⚠️ נתקעתי בלולאה של פעולות ולא הגעתי לתשובה. נסה לנסח את הבקשה בצורה פשוטה יותר.", sources };
+}
+
+// קריאה פשוטה בלי כלים (לבודק העובדות): מחזירה טקסט, עד 15 שניות
+export async function geminiText(apiKey, system, text) {
+  const res = await withTimeout(generate(apiKey, { contents: [{ role: "user", parts: [{ text }] }], config: { systemInstruction: system } }), 15_000);
+  return (res.text || "").trim();
 }
 
 // לבדיקות בלבד: החלפת הלקוח בלקוח מדומה
