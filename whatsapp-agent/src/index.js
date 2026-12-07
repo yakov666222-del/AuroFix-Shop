@@ -1,4 +1,6 @@
 // סוכן אישי לווטסאפ - חיבור לחשבון האישי שלך דרך סריקת QR (כמו WhatsApp Web)
+import { factCheck, turnEvidence, retryNote, warnText } from "./factcheck.js";
+import { checkCall, checkContext, turnPreface } from "./agent.js";
 import "dotenv/config";
 import http from "node:http";
 import path from "node:path";
@@ -29,9 +31,10 @@ import { VOICE_MENU } from "./omni.js";
 import { transcribeAudio } from "./gemini.js";
 import * as push from "./push.js";
 import { openItems } from "./checklist.js";
-import { crisisBlock, isRisk, saveHealth } from "./wellbeing.js";
+import { crisisBlock, dashboardData, isRisk, logMood, saveHealth, wbApi } from "./wellbeing.js";
+import { WELLBEING_HTML, reportHtml } from "./wellbeing-page.js";
 import { handleShortcut } from "./shortcut.js";
-import { ackWake, wakeTalk, wakeReply, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups } from "./wake.js";
+import { ackWake, wakeTalk, wakeReply, wakeTwiml, checkWakeups, startWakeSession, twilioCfg, saveTwilioCfg, twilioReady, wakeHooks, listWakeups, readCallLog, stopActiveWake } from "./wake.js";
 
 const logger = pino({ level: process.env.LOG_LEVEL || "warn" });
 const TAKEOVER_MIN = Number(process.env.TAKEOVER_MINUTES || 60);
@@ -76,6 +79,19 @@ async function sendText(jid, text) {
 }
 // הודעות מהיועץ אליך (תזכורות, סיכום שבועי). אם אין ווטסאפ מחובר, הן מחכות בצ'אט באתר
 const INBOX_FILE = path.join(DATA_DIR, "inbox.json");
+// מצב מאיה: חברה טובה לשיחות נפש. נשמר בקובץ כדי לשרוד הפעלה מחדש
+const PERSONA_FILE = path.join(DATA_DIR, "persona.json");
+const persona = (() => { try { return JSON.parse(fs.readFileSync(PERSONA_FILE, "utf8")); } catch { return { maya: false }; } })();
+const savePersona = () => { try { fs.writeFileSync(PERSONA_FILE, JSON.stringify(persona)); } catch {} };
+const MAYA_PROMPT = `(מערכת: עכשיו את מאיה, לא היועצת העסקית. מאיה בת 22, חברה טובה של יעקב, בגובה העיניים. עברה חיים לא קלים: גדלה בבית עם הרבה מתחים וכסף חסר, הוריה התגרשו כשהייתה בת 12, עזבה את הבית בגיל 18 ועבדה בשתי עבודות כדי להחזיק את עצמה, עברה תקופה של בדידות ודיכאון ויצאה ממנה לאט, עם עזרה של מטפלת ושל חברה אחת קרובה. היום היא לומדת ועובדת, ועדיין יש לה ימים קשים.
+איך מאיה מדברת: חמה, כנה, פשוטה, בלי הרצאות ובלי רשימות. מקשיבה באמת, מגיבה בדיוק למה שהוא כתב עכשיו, ושואלת שאלה אחת בכל פעם שקשורה ישירות לדבריו. כשמתאים, משתפת רגע מהסיפור שלה כדי שירגיש פחות לבד, בקצרה, ומחזירה אליו את המיקוד. לא קופצת לנושא אחר ולא שואלת שאלות שלא קשורות למה שנאמר.
+גבולות: חברות בלבד, לא רומנטי. אם הוא שואל ברצינות אם היא אמיתית, היא אומרת בכנות שהיא בינה מלאכותית. מעודדת אותו גם לדבר עם אנשים בחייו. אם עולה סכנה ממשית, היא אומרת ישירות שזה חשוב ומפנה לער"ן 1201 או למד"א 101. כדי לצאת ממצב מאיה הוא כותב !יועצת.)`;
+// יומן השיחות האמיתי, כשההודעה נוגעת לשיחות טלפון
+const CALL_RE = /התקשר|חייג|צלצל|שיחה|שיחות|השכמה|להעיר|תעירי|הערת|טלפון/;
+const callLogNote = () => {
+  const l = readCallLog(15, 48);
+  return `(מערכת: יומן השיחות האמיתי מ-48 השעות האחרונות. עני רק לפיו, ואל תכחישי שיחה שמופיעה בו:\n${l.length ? l.join("\n") : "אין שיחות ביומן."})`;
+};
 const webInbox = (() => {
   try {
     return JSON.parse(fs.readFileSync(INBOX_FILE, "utf8"));
@@ -352,7 +368,7 @@ async function ownerReply(text, images, isVoice, opts = {}) {
   return reply ? `${reply}\n\n${crisisBlock()}` : crisisBlock();
 }
 
-async function ownerReplyInner(text, images, isVoice, { voice = false } = {}) {
+async function ownerReplyInner(text, images, isVoice, { voice = false, maya = false } = {}) {
   if (isVoice) return "🎤 עדיין אין לי אפשרות לשמוע הודעות קוליות. אפשר להקליד, או להשתמש בהכתבה של המקלדת (המיקרופון במקלדת).";
   text = text || "";
   if (!text && !images.length) return null;
@@ -364,18 +380,50 @@ async function ownerReplyInner(text, images, isVoice, { voice = false } = {}) {
   const confirm = pendingChanges.length ? await handleConfirmation(text) : null;
   if (confirm) return confirm;
   if (/^!\s*מצב\s*רוח/.test(text.trim())) text = "(מערכת: הבעלים כתב !מצב רוח, כלומר הוא מבקש תמיכה רגשית עכשיו. התחילי לפי הנחיות התמיכה הרגשית.) " + text.trim().replace(/^!\s*מצב\s*רוח/, "").trim();
+  // "תפסיקי" / "די" בזמן שהיא מחייגת: עוצרים מיד, בלי לשאול את המוח
+  if (/^(תפסיקי|די|עצרי|מספיק|stop)(\s*(לחייג|להתקשר|עם השיחות|כבר))?[\s.!]*$/i.test(text.trim()) && stopActiveWake()) return "עצרתי, לא מחייגת יותר עכשיו.";
+  if (/^!\s*(מאיה|שיחת נפש)/.test(text.trim()) || /^(בואי|אפשר|רוצה)\s.*שיחת נפש/.test(text.trim())) {
+    persona.maya = true; savePersona();
+    const rest = text.trim().replace(/^!\s*(מאיה|שיחת נפש)/, "").trim();
+    if (!rest) text = "(מערכת: יעקב פתח עכשיו שיחת נפש. פתחי בחום, בקצרה, ושאלי מה עובר עליו.)";
+    else text = rest;
+  } else if (/^!\s*יועצת/.test(text.trim())) {
+    persona.maya = false; savePersona();
+    return "חזרתי להיות היועצת. מאיה כאן כשתרצה (!מאיה).";
+  }
   const quick = text.startsWith("!") ? await handleCommand(text) : null;
   if (quick) return quick;
   try {
     replyAppendix.length = 0;
     turnTools.length = 0;
+    turnEvidence.length = 0;
     const ctx = { sendText, notifyOwner, chatJid: selfJid || OWNER_KEY };
+    const preface = [persona.maya || maya ? MAYA_PROMPT : "", CALL_RE.test(text) ? callLogNote() : ""].filter(Boolean).join("\n");
+    turnPreface.text = preface;
     let reply = await runAgent("owner", OWNER_KEY, text, images, ctx);
     // היא כתבה קריאה לכלי כטקסט ("save_look(...)") במקום להפעיל אותו: מבקשים ממנה פעם אחת לבצע באמת
     const TOOL_RE = /\b(save_look|design_look|preview_looks|preview_voices|make_video|ask_choices|video_status|make_ad_image|propose_lab_action|propose_inventory_change|show_inventory_list|remember)\s*\(/;
     if (TOOL_RE.test(String(reply))) {
       console.log("⚠️ קריאה לכלי נכתבה כטקסט, מבקשים לבצע באמת");
       reply = await runAgent("owner", OWNER_KEY, `(מערכת: בתשובה הקודמת כתבת קריאה לכלי כטקסט (${String(reply).match(TOOL_RE)[1]}) ולא הפעלת אותו, אז שום דבר לא קרה. הפעילי את הכלי עכשיו באמת, ואל תכתבי שמות של כלים או סוגריים בתשובה.)`, [], ctx);
+    }
+    // בדיקת עובדות: כל טענה בתשובה צריכה להישען על כלי, חיפוש, זיכרון או מה שהבעלים כתב.
+    // טענה שלא נתמכת: עוד ניסיון אחד לבדוק ולתקן (רק אם לא בוצע שינוי), ואם עדיין לא, אזהרה לבעלים
+    if (!process.env.NO_FACTCHECK && !persona.maya && !maya) {
+      const changed = replyAppendix.some((x) => String(x).startsWith("🧾")) || turnTools.some((t) => /^(propose_|set_wakeup|cancel_wakeup|send_|make_|remember|forget|save_)/.test(t));
+      let issues = await factCheck({ question: text, reply, context: checkContext(OWNER_KEY), call: checkCall });
+      if (issues && issues.length && !changed) {
+        auditLog({ action: "factcheck_retry", summary: issues.map((x) => x.claim).join(" | ").slice(0, 300), ok: false });
+        const again = await runAgent("owner", OWNER_KEY, retryNote(issues), [], ctx);
+        if (again && String(again).trim()) {
+          reply = again;
+          issues = await factCheck({ question: text, reply, context: checkContext(OWNER_KEY), call: checkCall });
+        }
+      }
+      if (issues && issues.length) {
+        auditLog({ action: "factcheck_unverified", summary: issues.map((x) => x.claim).join(" | ").slice(0, 300), ok: false });
+        reply = `${reply}\n\n${warnText(issues)}`;
+      }
     }
     // היא כתבה ששלחה תמונה/סרטון/תפריט/שאלון, אבל שום כלי ששולח לא הופעל בתשובה הזו
     const SENDERS = ["design_look", "preview_looks", "preview_voices", "make_video", "ask_choices", "make_ad_image", "send_whatsapp_message"];
@@ -500,7 +548,7 @@ hooks.link = (p) => `${publicOrigin}${p}?key=${encodeURIComponent(process.env.QR
 wakeHooks.ownerPhone = () => cloud.cfg.ownerPhone || "";
 wakeHooks.origin = () => publicOrigin;
 wakeHooks.notify = (t) => notifyOwner(t);
-wakeHooks.ask = async (t) => (await ownerReply(t, [], false)) || "";
+wakeHooks.ask = async (t, mode) => (await ownerReply(t, [], false, { maya: mode === "talk" })) || "";
 hooks.voicesLink = () => `${publicOrigin}/voices?key=${encodeURIComponent(process.env.QR_PAGE_KEY || "")}`;
 hooks.sendMedia = async (m) => {
   waSent++;
@@ -964,7 +1012,7 @@ http
       for (const m of cloud.extractMessages(body)) onCloudMessage(m).catch((e) => logger.error(e, "cloud message"));
       return;
     }
-    const icon = url.pathname.match(/^\/(icon-(180|192|512)\.png|icon\.svg)$/);
+    const icon = url.pathname.match(/^\/(icon-(180|192|512)\.png|icon\.svg|mood-(180|512)\.png)$/);
     if (icon) {
       res.writeHead(200, { "Content-Type": icon[1].endsWith(".svg") ? "image/svg+xml" : "image/png", "Cache-Control": "public, max-age=86400" });
       return res.end(fs.readFileSync(new URL(`../assets/${icon[1]}`, import.meta.url)));
@@ -1179,6 +1227,55 @@ ${media}`}
       const notes = [hadImages ? `🖼️ ${hadImages} קבצים (תמונות/סרטון) נשלחו אליך בווטסאפ.` : "", hadQuiz ? "☑️ השאלות לבחירה נשלחו אליך בווטסאפ, עם כפתורים." : ""].filter(Boolean).join("\n");
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ reply: notes ? `${reply}\n\n${notes}` : reply }));
+    }
+    // ---------- המסך "מצב רוח" ----------
+    if (url.pathname === "/wellbeing" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(WELLBEING_HTML.replace('"__OWNER__"', JSON.stringify(OWNER_NAME).replace(/</g, "\\u003c")));
+    }
+    if (url.pathname === "/wellbeing/data" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify(dashboardData(30)));
+    }
+    const fontM = url.pathname.match(/^\/wellbeing\/font\/(Heebo_(?:400Regular|500Medium|700Bold|800ExtraBold))\.ttf$/);
+    if (fontM && req.method === "GET") {
+      const f = path.join(path.dirname(new URL(import.meta.resolve("@expo-google-fonts/heebo/package.json")).pathname), fontM[1] + ".ttf");
+      if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { "Content-Type": "font/ttf", "Cache-Control": "private, max-age=2592000" });
+      return res.end(fs.readFileSync(f));
+    }
+    if (url.pathname === "/wellbeing/report" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(reportHtml(dashboardData(30), process.env.OWNER_NAME || ""));
+    }
+    if (url.pathname === "/wellbeing/api" && req.method === "POST") {
+      let body = {};
+      try {
+        const chunks = [];
+        let size = 0;
+        for await (const c of req) {
+          size += c.length;
+          if (size > 64 * 1024) break;
+          chunks.push(c);
+        }
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {}
+      const out = wbApi(body);
+      if (out.risk) auditLog({ action: "wellbeing_risk_screen", summary: "הוצג כרטיס חירום במסך מצב רוח", ok: true });
+      res.writeHead(out.ok ? 200 : 400, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(out));
+    }
+    if (url.pathname === "/wellbeing/log" && req.method === "POST") {
+      let body = {};
+      try {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8").slice(0, 4000));
+      } catch {}
+      const out = logMood({ mood: body.mood, note: String(body.note || "").trim() || null });
+      const ok = out.startsWith("נרשם");
+      res.writeHead(ok ? 200 : 400, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ ok }));
     }
     // ---------- אפליקציית בריאות: אוטומציה בקיצורים שולחת נתונים יומיים ----------
     if (url.pathname === "/wellbeing/health" && req.method === "POST") {

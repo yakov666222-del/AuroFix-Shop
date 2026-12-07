@@ -28,7 +28,19 @@ const saveWakeups = () => fs.writeFileSync(WAKE_FILE, JSON.stringify(wakeups, nu
 // מה שהשרת צריך מבחוץ: למי להתקשר, כתובת ציבורית, והודעה לבעלים בווטסאפ
 export const wakeHooks = { ownerPhone: () => "", origin: () => "", notify: async () => {}, ask: async () => "" };
 
-const log = (t) => console.log(`⏰ שיחת השכמה: ${t}`);
+// יומן שיחות: כל חיוג, תשובה, דילוג וביטול נשמרים בקובץ, כדי שהיועצת תדע מה באמת קרה
+const CALLS_FILE = path.join(DATA_DIR, "calls.jsonl");
+const log = (t) => {
+  console.log(`⏰ שיחת השכמה: ${t}`);
+  try { fs.appendFileSync(CALLS_FILE, JSON.stringify({ ts: new Date().toISOString(), text: String(t) }) + "\n"); } catch {}
+};
+export function readCallLog(n = 40, sinceHours = 72) {
+  let lines = [];
+  try { lines = fs.readFileSync(CALLS_FILE, "utf8").trim().split("\n"); } catch {}
+  const since = Date.now() - sinceHours * 3600_000;
+  const rows = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((r) => r && Date.parse(r.ts) >= since).slice(-n);
+  return rows.map((r) => `${fmt(Date.parse(r.ts))}: ${r.text}`);
+}
 const fmt = (ts) => new Date(ts).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 
 async function twilio(p, { method = "GET", form } = {}) {
@@ -47,6 +59,7 @@ async function twilio(p, { method = "GET", form } = {}) {
     if (r.status === 401) throw new Error("Twilio דחה את הפרטים (Account SID או Auth Token לא נכונים)");
     if (data.code === 21215 || /geo|permission to call/i.test(m)) throw new Error("Twilio חוסם חיוג לישראל. צריך לסמן את ישראל ב-Voice Geographic Permissions באתר של Twilio");
     if (data.code === 21219 || /unverified/i.test(m)) throw new Error("בחשבון ניסיון Twilio מחייג רק למספרים מאומתים. צריך לאמת את המספר שלך ב-Verified Caller IDs");
+    if (/trial/i.test(m)) throw new Error("חשבון הניסיון של Twilio נגמר (היתרה 0), ולכן אי אפשר לחייג. צריך לשדרג את Twilio לחשבון בתשלום"); // trial-ended
     throw new Error(`Twilio: ${m}`.slice(0, 200));
   }
   return data;
@@ -77,6 +90,13 @@ function gather(token, q, tries) {
 }
 export function wakeTwiml(token) {
   if (!active || active.token !== token) return `<Response><Hangup/></Response>`;
+  // שיחת נפש: בלי בדיקת התעוררות, ישר לדיבור חופשי
+  if (active.mode === "talk") {
+    active.stopped = "ack";
+    log("ענה לשיחת נפש");
+    talks.set(token, { reply: null, at: Date.now(), mode: "talk" });
+    return `<Response>${say(active.note || "היי יעקב, זאת מאיה. רצית לדבר? אני כאן, ספר לי מה קורה.")}${talkGather(token)}</Response>`;
+  }
   active.q = newQuestion();
   const hi = `בוקר טוב יעקב. הגיע הזמן לקום.${active.note ? ` ${active.note}.` : ""} כדי שאדע שקמת, תחזור אחריי על שתי מילים.`;
   return `<Response>${say(hi)}${gather(token, active.q, 1)}${gather(token, active.q, 1)}${say("לא שמעתי תשובה. אתקשר שוב עוד דקה.")}</Response>`;
@@ -97,7 +117,7 @@ export function spokenNumber(text) {
 }
 
 // ---------- סבב השכמה: מחייג עד שהבעלים עונה נכון ----------
-let active = null; // { token, attempts, callSid, stopped, note, q }
+let active = null; // { token, attempts, callSid, stopped, note, q, mode }
 
 /** מחזיר TwiML לתגובה על התשובה של הבעלים */
 export function ackWake(token, digits, speech, tries = 1) {
@@ -129,11 +149,15 @@ export function wakeTalk(token, speech) {
   const text = String(speech || "").trim();
   if (!text || /^(ביי|להתראות|תודה ביי|זהו|יאללה ביי)\.?$/.test(text)) {
     talks.delete(token);
+    log("השיחה הסתיימה בבקשת הבעלים");
     return `<Response>${say("ביי, יום מוצלח.")}<Hangup/></Response>`;
   }
   log(`הבעלים אמר: "${text.slice(0, 80)}"`);
   t.reply = null;
-  wakeHooks.ask(`(הודעה קולית בשיחת טלפון. תעני קצר, במשפט או שניים, בלי רשימות ובלי קישורים) ${text}`)
+  const prefix = t.mode === "talk"
+    ? "(שיחת נפש בטלפון: את מאיה, החברה. תעני בחום ובטבעיות, 2-3 משפטים, בלי רשימות ובלי קישורים)"
+    : "(הודעה קולית בשיחת טלפון. תעני קצר, במשפט או שניים, בלי רשימות ובלי קישורים)";
+  wakeHooks.ask(`${prefix} ${text}`, t.mode)
     .then((r) => ((t.reply = forSpeech(r) || "לא הצלחתי לענות."), log(`ענתה: "${t.reply.slice(0, 80)}"`)))
     .catch(() => (t.reply = "סליחה, לא הצלחתי לענות עכשיו."));
   return `<Response>${say("רגע.")}<Pause length="3"/><Redirect method="POST">${xml(`${wakeHooks.origin()}/wake/reply?w=${token}`)}</Redirect></Response>`;
@@ -153,25 +177,28 @@ setInterval(() => {
 export function stopActiveWake() {
   if (!active) return false;
   active.stopped = "cancel";
+  log("הבעלים ביקש להפסיק לחייג, הפסקתי");
   if (active.callSid) twilio(`Calls/${active.callSid}.json`, { method: "POST", form: { Status: "completed" } }).catch(() => {});
   return true;
 }
-export const wakeStatus = () => (active ? { attempts: active.attempts, note: active.note } : null);
+export const wakeStatus = () => (active ? { attempts: active.attempts, note: active.note, mode: active.mode } : null);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function startWakeSession(note = "") {
+// mode: "wake" (השכמה עם בדיקה שקמת) או "talk" (שיחת נפש, חיוג אחד עד 3 ניסיונות)
+export async function startWakeSession(note = "", mode = "wake") {
   if (!twilioReady()) throw new Error("Twilio עוד לא מחובר. צריך להדביק את הפרטים בעמוד ההגדרות של היועצת");
   const to = twilioCfg.to || "+" + String(wakeHooks.ownerPhone() || "").replace(/\D/g, "");
   if (to.length < 9) throw new Error("לא ידוע המספר של הבעלים");
   if (!wakeHooks.origin()) throw new Error("השרת עוד לא יודע את הכתובת הציבורית שלו. פתח פעם אחת את עמוד ההגדרות");
-  if (active) return "כבר יש שיחת השכמה פעילה";
-  const s = (active = { token: crypto.randomBytes(12).toString("hex"), attempts: 0, callSid: null, stopped: null, note });
+  if (active) return "כבר יש שיחה פעילה";
+  const s = (active = { token: crypto.randomBytes(12).toString("hex"), attempts: 0, callSid: null, stopped: null, note, mode });
+  const maxAttempts = mode === "talk" ? 3 : MAX_ATTEMPTS;
   (async () => {
     try {
-      while (!s.stopped && s.attempts < MAX_ATTEMPTS) {
+      while (!s.stopped && s.attempts < maxAttempts) {
         s.attempts++;
-        log(`מחייגת (ניסיון ${s.attempts} מתוך ${MAX_ATTEMPTS})`);
+        log(`${mode === "talk" ? "שיחת נפש: " : ""}מחייגת (ניסיון ${s.attempts} מתוך ${maxAttempts})`);
         const form = { To: to, Url: `${wakeHooks.origin()}/wake/twiml?w=${s.token}` };
         let call;
         try {
@@ -205,8 +232,12 @@ export async function startWakeSession(note = "") {
           await sleep(RETRY_GAP_MS);
         }
       }
-      if (s.stopped === "ack") await wakeHooks.notify(`☀️ בוקר טוב! ענית נכון בשיחה (אחרי ${s.attempts} ${s.attempts === 1 ? "שיחה" : "שיחות"}), אז הפסקתי לחייג.`);
-      else if (!s.stopped) await wakeHooks.notify(`⏰ חייגתי ${s.attempts} פעמים ולא ענית על השאלה. הפסקתי לחייג.`);
+      if (s.stopped === "ack" && mode === "talk") {} // שיחת נפש: לא שולחים הודעה
+      else if (s.stopped === "ack") await wakeHooks.notify(`☀️ בוקר טוב! ענית נכון בשיחה (אחרי ${s.attempts} ${s.attempts === 1 ? "שיחה" : "שיחות"}), אז הפסקתי לחייג.`);
+      else if (!s.stopped) {
+        log(`הפסקתי אחרי ${s.attempts} ניסיונות בלי תשובה`);
+        await wakeHooks.notify(mode === "talk" ? `📞 ניסיתי להתקשר ${s.attempts} פעמים ולא ענית. אני כאן כשתרצה.` : `⏰ חייגתי ${s.attempts} פעמים ולא ענית על השאלה. הפסקתי לחייג.`);
+      }
     } catch (e) {
       log(`נכשלה: ${e.message}`);
       await wakeHooks.notify(`⚠️ שיחת ההשכמה נכשלה: ${e.message}`).catch(() => {});
@@ -214,7 +245,7 @@ export async function startWakeSession(note = "") {
       if (active === s) active = null;
     }
   })();
-  return "מחייגת עכשיו";
+  return mode === "talk" ? "מתקשרת אליך עכשיו" : "מחייגת עכשיו";
 }
 
 // ---------- השכמות מתוזמנות ----------
@@ -244,15 +275,44 @@ export function cancelWakeup(id) {
     const n = wakeups.length;
     wakeups.splice(0);
     saveWakeups();
+    log(`בוטלו כל ההשכמות (${n})`);
     return n;
   }
   const i = wakeups.findIndex((w) => w.id === id);
   if (i < 0) return 0;
-  wakeups.splice(i, 1);
+  const [w] = wakeups.splice(i, 1);
   saveWakeups();
+  log(`בוטלה ההשכמה ${w.id} (${fmt(w.at)}${repeatLabel(w)})`);
   return 1;
 }
-export const listWakeups = () => wakeups.map((w) => `${w.id}: ${fmt(w.at)}${repeatLabel(w)}${w.note ? ` - ${w.note}` : ""}`);
+// דילוג על פעם אחת (למשל "מחר אל תעירי אותי"), בלי למחוק את ההשכמה הקבועה
+export function skipNextWakeup(id) {
+  const w = id ? wakeups.find((x) => x.id === id) : [...wakeups].sort((a, b) => a.at - b.at)[0];
+  if (!w) return null;
+  w.skip = w.at;
+  saveWakeups();
+  log(`הבעלים ביקש לא לחייג ב-${fmt(w.at)}, אדלג רק על הפעם הזו`);
+  return w;
+}
+// ביטול דילוג ("כן תעירי אותי מחר"), או השהיה/חידוש של השכמה קבועה
+export function unskipWakeup(id) {
+  const w = id ? wakeups.find((x) => x.id === id) : [...wakeups].sort((a, b) => a.at - b.at)[0];
+  if (!w) return null;
+  delete w.skip;
+  delete w.paused;
+  saveWakeups();
+  log(`הבעלים ביקש כן לחייג ב-${fmt(w.at)}`);
+  return w;
+}
+export function pauseWakeup(id, paused = true) {
+  const w = wakeups.find((x) => x.id === id);
+  if (!w) return null;
+  if (paused) w.paused = true; else delete w.paused;
+  saveWakeups();
+  log(`${paused ? "הושהתה" : "חודשה"} ההשכמה ${w.id} (${fmt(w.at)}${repeatLabel(w)})`);
+  return w;
+}
+export const listWakeups = () => wakeups.map((w) => `${w.id}: הבאה ב-${fmt(w.at)}${repeatLabel(w)}${w.skip === w.at ? " · בפעם הזו מדלגת (הבעלים ביקש)" : ""}${w.paused ? " · מושהית, לא מחייגת עד שיבקש" : ""}${w.note ? ` - ${w.note}` : ""}`);
 
 const ilDay = (ts) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Date(ts).toLocaleString("en-US", { timeZone: "Asia/Jerusalem", weekday: "short" }));
 // מקדם את השעה הבאה ליום שמותר לחייג בו (למשל מדלג על שבת)
@@ -267,7 +327,10 @@ export function checkWakeups() {
   const due = wakeups.filter((w) => w.at <= Date.now());
   if (!due.length) return;
   for (const w of due) {
-    startWakeSession(w.note).catch((e) => wakeHooks.notify(`⚠️ שיחת ההשכמה לא יצאה: ${e.message}`).catch(() => {}));
+    if (w.paused) log(`לא חייגתי ב-${fmt(w.at)}: ההשכמה מושהית`);
+    else if (w.skip === w.at) log(`לא חייגתי ב-${fmt(w.at)}: הבעלים ביקש לדלג על הפעם הזו`);
+    else startWakeSession(w.note).catch((e) => (log(`לא יצאה: ${e.message}`), wakeHooks.notify(`⚠️ שיחת ההשכמה לא יצאה: ${e.message}`).catch(() => {})));
+    delete w.skip;
     if (w.daily) {
       while (w.at <= Date.now()) w.at += 24 * 3600_000;
       skipOffDays(w);

@@ -68,7 +68,8 @@ export const CHAT_HTML = `<!doctype html>
 <div class="app">
   <header>
     <div class="brand"><img src="/icon.svg" alt="" width="40" height="40"><div><h1>היועץ של YakovPhone</h1><div class="sub">המלווה העסקי שלך</div></div></div>
-    <button class="btn attach" id="bell" hidden>🔔 הפעל התראות</button>
+    <div style="display:flex;gap:6px"><a class="btn attach" id="moodLink" style="text-decoration:none;white-space:nowrap">💙 מצב רוח</a>
+    <button class="btn attach" id="bell" title="הפעל התראות" aria-label="הפעל התראות" hidden>🔔</button></div>
   </header>
   <div id="thread" aria-live="polite"></div>
   <div class="chips" id="chips"></div>
@@ -82,6 +83,8 @@ export const CHAT_HTML = `<!doctype html>
 </div>
 <script>
 const KEY = new URLSearchParams(location.search).get("key") || "";
+document.getElementById("moodLink").href = "/wellbeing?key=" + encodeURIComponent(KEY);
+if (/[?&]embed=1/.test(location.search)) document.getElementById("moodLink").target = "_top";
 const q = (p) => p + (p.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(KEY);
 const thread = document.getElementById("thread"), input = document.getElementById("input"), sendBtn = document.getElementById("send");
 const chips = document.getElementById("chips"), fileIn = document.getElementById("file"), preview = document.getElementById("preview");
@@ -116,10 +119,16 @@ async function load() {
     if (!real.length) showChips();
   } catch { bubble("note", "אין חיבור לשרת. נסה לרענן."); }
   pollInbox();
+  // הגעה מהמסך "מצב רוח" עם הודעה מוכנה (say=...): שולחים אותה פעם אחת ומנקים מהכתובת
+  const say = new URLSearchParams(location.search).get("say");
+  if (say) {
+    window.history.replaceState(null, "", "/chat?key=" + encodeURIComponent(KEY));
+    send(say.slice(0, 300));
+  }
 }
 
 function showChips() {
-  for (const s of ["אני בנקודת אפס, מאיפה מתחילים?", "מה חסר במלאי?", "מה התיקונים הפתוחים?", "איך אני מתמחר תיקון מסך?", "💙 קשה לי היום"]) {
+  for (const s of ["אני בנקודת אפס, מאיפה מתחילים?", "מה חסר במלאי?", "מה התיקונים הפתוחים?", "איך אני מתמחר תיקון מסך?"]) {
     const b = document.createElement("button"); b.type = "button"; b.textContent = s;
     b.onclick = () => send(s); chips.appendChild(b);
   }
@@ -173,7 +182,7 @@ async function setupPush() {
   const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => null);
   if (!reg || !("PushManager" in window)) {
     if (/iPhone|iPad/.test(navigator.userAgent) && !standalone) {
-      bell.hidden = false; bell.textContent = "🔔 התראות";
+      bell.hidden = false; bell.textContent = "🔔";
       bell.onclick = () => bubble("note", "כדי לקבל התראות: שתף ← הוספה למסך הבית, ואז פתח את 'היועץ' מהאייקון ולחץ שוב על 🔔.");
     }
     return;

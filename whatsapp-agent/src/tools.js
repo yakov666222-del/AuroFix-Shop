@@ -12,7 +12,7 @@ import { generateClip, generateImage, getVideoKey, videoBudget, USD_PER_SECOND, 
 import { cloudEnabled } from "./cloud.js";
 import { CHECKLIST_TOOL, updateItem } from "./checklist.js";
 import { WELLBEING_TOOLS, runWellbeingTool } from "./wellbeing.js";
-import { addWakeup, cancelWakeup, listWakeups, startWakeSession, stopActiveWake, twilioReady } from "./wake.js";
+import { addWakeup, cancelWakeup, listWakeups, startWakeSession, stopActiveWake, twilioReady, readCallLog, skipNextWakeup, unskipWakeup, pauseWakeup } from "./wake.js";
 
 // שינויי מלאי שממתינים לאישור הבעלים ("כן"). מבוצעים רק ב-index.js, לא על ידי המודל.
 export const pendingChanges = [];
@@ -458,8 +458,33 @@ export const OWNER_TOOLS = [
   },
   {
     name: "cancel_wakeup_call",
-    description: "מבטל שיחת השכמה לפי מזהה, 'all' לביטול כולן, או 'active' כדי להפסיק לחייג עכשיו.",
+    description: "מבטל שיחת השכמה לצמיתות לפי מזהה, 'all' לביטול כולן, או 'active' כדי להפסיק לחייג עכשיו. אם הבעלים אומר 'אל תעירי אותי מחר' זה skip_next_wakeup, לא ביטול.",
     input_schema: strict({ id: { type: "string" } }),
+  },
+  {
+    name: "wake_call_log",
+    description: "יומן השיחות האמיתי: מתי חייגת, אם ענה, מה נאמר, דילוגים וכשלים. חובה לבדוק כאן לפני כל תשובה על שיחות שהיו או לא היו. לעולם אל תכחישי שיחה בלי לבדוק.",
+    input_schema: strict({ hours: { type: "integer", description: "כמה שעות אחורה (ברירת מחדל 72)" } }),
+  },
+  {
+    name: "skip_next_wakeup",
+    description: "מדלג על ההשכמה הקרובה בלבד (למשל 'אל תעירי אותי מחר'). ההשכמה הקבועה ממשיכה אחר כך. id = מזהה ההשכמה, או 'all' לכל ההשכמות.",
+    input_schema: strict({ id: { type: "string" } }),
+  },
+  {
+    name: "pause_wakeup",
+    description: "משהה השכמה קבועה עד שהבעלים יבקש לחדש ('אל תתקשרי עד שאגיד'). id או 'all'.",
+    input_schema: strict({ id: { type: "string" } }),
+  },
+  {
+    name: "resume_wakeup",
+    description: "מבטל דילוג או השהיה, וההשכמה חוזרת לפעול ('כן תעירי אותי מחר'). id או 'all'.",
+    input_schema: strict({ id: { type: "string" } }),
+  },
+  {
+    name: "call_me_now",
+    description: "מתקשרת לבעלים עכשיו לשיחה חופשית (שיחת נפש עם מאיה), בלי שאלת השכמה. רק כשהוא ביקש במפורש שתתקשרי.",
+    input_schema: strict({ note: { type: "string", description: "משפט פתיחה קצר, אפשר ריק" } }),
   },
   ...LEDGER_TOOLS,
   CHECKLIST_TOOL,
@@ -942,6 +967,29 @@ export async function runTool(name, input, ctx) {
       if (input.id === "active") return stopActiveWake() ? "הפסקתי לחייג." : "אין כרגע שיחת השכמה פעילה.";
       const n = cancelWakeup(input.id);
       return n ? `בוטלו ${n} שיחות השכמה.` : "לא נמצאה שיחת השכמה כזו.";
+    }
+
+    case "wake_call_log": {
+      const l = readCallLog(60, input.hours || 72);
+      return l.length ? l.join("\n") : "אין ביומן שום שיחה בטווח הזה: לא חייגתי.";
+    }
+
+    case "skip_next_wakeup":
+    case "pause_wakeup":
+    case "resume_wakeup": {
+      const ids = input.id === "all" ? listWakeups().map((l) => String(l).split(":")[0].trim()) : [input.id];
+      let n = 0;
+      for (const id of ids) {
+        const ok = name === "skip_next_wakeup" ? skipNextWakeup(id) : name === "pause_wakeup" ? pauseWakeup(id, true) : unskipWakeup(id);
+        if (ok) n++;
+      }
+      if (!n) return "לא נמצאה השכמה כזו. בדקי עם list_wakeup_calls.";
+      return name === "skip_next_wakeup" ? "דילגתי על ההשכמה הקרובה. מהפעם שאחריה היא חוזרת כרגיל." : name === "pause_wakeup" ? "השהיתי. לא אחייג עד שתגיד לחדש." : "חידשתי. ההשכמה תפעל במועד הבא.";
+    }
+
+    case "call_me_now": {
+      if (!twilioReady()) return "שיחות טלפון עוד לא מחוברות (Twilio).";
+      try { return await startWakeSession(input.note || "", "talk"); } catch (e) { return `לא הצלחתי להתקשר: ${e.message}`; }
     }
 
     case "cancel_reminder": {

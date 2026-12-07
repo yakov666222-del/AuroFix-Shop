@@ -295,6 +295,8 @@ function sources(content) {
  * @param {object} ctx - פונקציות לשליחה (ראה tools.js)
  */
 let geminiDownUntil = 0;
+// הקשר זמני לתור הנוכחי בלבד (מצב מאיה, יומן שיחות). נכנס להנחיות ולא נשמר בהיסטוריה
+export const turnPreface = { text: "" };
 
 // לבודק העובדות: מוח שני בלי כלים. קודם Gemini החינמי, ואם הוא לא זמין Claude Haiku
 export async function checkCall(system, text) {
@@ -345,7 +347,7 @@ async function runViaGemini(isOwner, key, text, images, ctx) {
     const historyUser = (images.length ? `[${images.length} תמונות] ` : "") + (text || "");
     const { text: out, sources } = await runGemini({
       apiKey: geminiKey(),
-      system: isOwner ? `${OWNER_SYSTEM}\n\n${memoryBlock()}\n\n${checklistBlock()}` : CUSTOMER_SYSTEM,
+      system: isOwner ? `${OWNER_SYSTEM}\n\n${memoryBlock()}\n\n${checklistBlock()}${turnPreface.text ? `\n\n${turnPreface.text}` : ""}` : CUSTOMER_SYSTEM,
       tools: isOwner ? OWNER_TOOLS : CUSTOMER_TOOLS,
       history: getHistory(key).slice(-40), // רק 40 ההודעות האחרונות נשלחות למודל: מהיר יותר וחוסך מכסה. השיחה המלאה נשמרת
       text: `${nowLine()}\n${text || "(נשלחה תמונה)"}`,
@@ -377,7 +379,7 @@ async function runViaClaude(isOwner, key, text, images, ctx) {
   const system = isOwner
     ? [
         { type: "text", text: OWNER_SYSTEM, cache_control: { type: "ephemeral" } },
-        { type: "text", text: `${memoryBlock()}\n\n${checklistBlock()}` },
+        { type: "text", text: `${memoryBlock()}\n\n${checklistBlock()}${turnPreface.text ? `\n\n${turnPreface.text}` : ""}` },
       ]
     : CUSTOMER_SYSTEM;
 
